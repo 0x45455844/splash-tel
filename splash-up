@@ -37,6 +37,8 @@
 #
 # NOTE: `splash pi` (the launcher's own client) rewrites the Splash provider
 # entry in models.json on every launch and would drop these samplingParams.
+# The server outlives this script and terminal; manage it with splash-ctl
+# (status / stop / restart / logs).
 
 set -u
 
@@ -66,6 +68,7 @@ MODELS_JSON="${PI_CODING_AGENT_DIR:-$HOME/.pi/agent}/models.json"
 BASE_URL="http://127.0.0.1:${PORT}"
 LOG_DIR="$HOME/Library/Logs/splash"
 LOG_FILE="$LOG_DIR/serve-${PORT}.log"
+PID_FILE="$LOG_DIR/serve-${PORT}.pid"
 
 die() { echo "splash-up: $*" >&2; exit 1; }
 
@@ -162,7 +165,8 @@ else
     # the display is active; long prefills get killed without this.
     AGX_RELAX_CDM_CTXSTORE_TIMEOUT=1 SPLASH_CRASH_TRACE=1 nohup "$SPLASH_CMD" serve $serve_args >>"$LOG_FILE" 2>&1 &
     server_pid=$!
-    echo -n "waiting for ready (pid $server_pid; log $LOG_FILE) "
+    printf '%s\n' "$server_pid" >"$PID_FILE"
+    echo -n "waiting for ready (pid $server_pid; log $LOG_FILE; stop with splash-ctl stop) "
     ready=0
     i=0
     while [ $i -lt 900 ]; do  # up to 15 minutes: first load includes download/build

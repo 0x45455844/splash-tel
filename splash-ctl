@@ -1,0 +1,144 @@
+#!/bin/sh
+# splash-ctl — manage a Splash server started by splash-up.
+#
+#   splash-ctl up      [PORT]   start the server and exec pi (splash-up);
+#                               all of splash-up's env vars and arguments apply
+#   splash-ctl status  [PORT]   default; readiness, pid, uptime, log path
+#   splash-ctl stop    [PORT]   graceful stop: SIGINT (splash's Ctrl+C),
+#                               escalate to TERM, then KILL; frees the port
+#   splash-ctl restart [PORT]   stop (if running), then up
+#   splash-ctl logs    [PORT]   tail the serve log (Ctrl+C detaches)
+#
+# PORT defaults to $SPLASH_PORT, then 8100 — same as splash-up and splash-tel.
+#
+# State lives in $HOME/Library/Logs/splash/ next to the server log:
+#   serve-<port>.log  server output (splash-up writes it)
+#   serve-<port>.pid  written by splash-up on start, removed by stop
+# A missing or stale pid file is fine: status and stop fall back to
+# whatever process is listening on the port, so a server started before
+# the pid file existed (like one orphaned after a terminal restart) is
+# still fully manageable.
+
+set -u
+
+SPLASH_CTL_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+PORT="${SPLASH_PORT:-8100}"
+LOG_DIR="$HOME/Library/Logs/splash"
+
+usage() {
+    sed -n '2,20p' "$0" | sed 's/^# \{0,1\}//'
+    exit 1
+}
+
+cmd=${1:-status}
+[ $# -gt 0 ] && shift
+
+case "$cmd" in
+    -h|--help|help) usage ;;
+    up) exec "$SPLASH_CTL_DIR/splash-up" "$@" ;;
+esac
+
+[ $# -le 1 ] || { echo "splash-ctl: $cmd takes at most a PORT" >&2; exit 1; }
+[ $# -eq 1 ] && PORT=$1
+
+LOG_FILE="$LOG_DIR/serve-${PORT}.log"
+PID_FILE="$LOG_DIR/serve-${PORT}.pid"
+BASE_URL="http://127.0.0.1:${PORT}"
+
+listener_pid() {
+    lsof -nP -tiTCP:"$PORT" -sTCP:LISTEN 2>/dev/null | head -n 1
+}
+
+# The process that owns the server: the port listener is the ground truth;
+# the pid file covers the window before the port opens (model loading).
+find_pid() {
+    pid=$(listener_pid)
+    if [ -n "$pid" ]; then echo "$pid"; return 0; fi
+    if [ -f "$PID_FILE" ]; then
+        pid=$(cat "$PID_FILE" 2>/dev/null)
+        if [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null; then
+            echo "$pid"; return 0
+        fi
+    fi
+    return 1
+}
+
+ready() { curl -sf -m 2 "$BASE_URL/ready" >/dev/null 2>&1; }
+
+do_status() {
+    pid=$(find_pid) || {
+        echo "port :$PORT  not running (no listener, no live pid file)"
+        [ -f "$LOG_FILE" ] && echo "log    $LOG_FILE"
+        return 0
+    }
+    if ready; then state="READY"; else state="loading / not ready yet"; fi
+    echo "port   :$PORT  $state"
+    echo "pid    $pid"
+    echo "since  $(ps -o lstart= -p "$pid" 2>/dev/null | sed 's/ *$//')"
+    echo "mem    $(( $(ps -o rss= -p "$pid" 2>/dev/null | tr -d ' ') / 1024 )) MB rss"
+    children=$(pgrep -P "$pid" 2>/dev/null | tr '\n' ' ')
+    [ -n "$children" ] && echo "engine ${children}"
+    echo "log    $LOG_FILE"
+    return 0
+}
+
+do_stop() {
+    pid=$(find_pid) || {
+        echo "port :$PORT  not running; nothing to stop"
+        rm -f "$PID_FILE"
+        return 0
+    }
+    children=$(pgrep -P "$pid" 2>/dev/null | tr '\n' ' ')
+    echo "stopping pid $pid${children:+ (engine: $children)}"
+    kill -INT "$pid" 2>/dev/null || true
+    i=0
+    while [ $i -lt 60 ] && kill -0 "$pid" 2>/dev/null; do
+        # splash serve stops on Ctrl+C (SIGINT); escalate if it stalls.
+        [ $i -eq 10 ] && { echo "  still up after SIGINT -> SIGTERM"; kill -TERM "$pid" 2>/dev/null || true; }
+        [ $i -eq 30 ] && { echo "  still up after SIGTERM -> SIGKILL"; kill -KILL "$pid" 2>/dev/null || true; }
+        sleep 1
+        i=$((i + 1))
+    done
+    if kill -0 "$pid" 2>/dev/null; then
+        echo "splash-ctl: pid $pid survived SIGKILL; giving up" >&2
+        exit 1
+    fi
+    # The server is supposed to reap its engine child; make sure the port
+    # really is free, and sweep anything it left behind.
+    for c in $children; do
+        if kill -0 "$c" 2>/dev/null; then
+            echo "stopping leftover engine child $c"
+            kill -TERM "$c" 2>/dev/null || true
+            j=0
+            while [ $j -lt 10 ] && kill -0 "$c" 2>/dev/null; do sleep 1; j=$((j + 1)); done
+            kill -KILL "$c" 2>/dev/null || true
+        fi
+    done
+    leftover=$(listener_pid)
+    if [ -n "$leftover" ]; then
+        echo "port :$PORT still held by pid $leftover; stopping it too"
+        kill -TERM "$leftover" 2>/dev/null || true
+        j=0
+        while [ $j -lt 10 ] && kill -0 "$leftover" 2>/dev/null; do sleep 1; j=$((j + 1)); done
+        kill -KILL "$leftover" 2>/dev/null || true
+    fi
+    rm -f "$PID_FILE"
+    if ready; then
+        echo "splash-ctl: port :$PORT is still answering /ready" >&2
+        exit 1
+    fi
+    echo "stopped; port :$PORT is free"
+}
+
+do_logs() {
+    [ -f "$LOG_FILE" ] || { echo "splash-ctl: no log at $LOG_FILE yet" >&2; exit 1; }
+    exec tail -n 20 -f "$LOG_FILE"
+}
+
+case "$cmd" in
+    status) do_status ;;
+    stop) do_stop ;;
+    restart) do_stop; exec "$SPLASH_CTL_DIR/splash-up" "$@" ;;
+    logs) do_logs ;;
+    *) echo "splash-ctl: unknown command: $cmd (try: splash-ctl help)" >&2; exit 1 ;;
+esac
