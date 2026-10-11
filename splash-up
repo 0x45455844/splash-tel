@@ -1,0 +1,186 @@
+#!/bin/sh
+# splash-up — everyday launcher for Splash + pi.
+#
+# One command: make sure the Splash server is up on $PORT, write the
+# sampling keys into pi's models.json for the Splash provider, then exec
+# pi wired to it.
+#
+# Keys (env vars; sampling keys are merged into models.json as
+# samplingParams and sent with every request):
+#   MODEL            HF repo id, default unsloth/Qwen3.8-27B-GGUF:UD-Q6_K_XL
+#   PORT             server port, default 8100
+#   TEMPERATURE      default 1.0
+#   TOP_P            default 0.95
+#   TOP_K            default (unset -> engine default)
+#   MIN_P            default (unset)
+#   PRESENCE_PENALTY default (unset)
+#   FREQUENCY_PENALTY default (unset)
+#   THINKING         pi thinking level: off|minimal|low|medium|high|xhigh|max
+#                    default medium
+#
+# Server tuning (passed through to `splash serve`; unset = splash default):
+#   DISABLE_ANE      default 1 (engine restarted itself without --disable-ane)
+#   PREFILL_BOUND_MS default 500 (the floor; display-stall aborts keep
+#                    halving it anyway; 2000 is splash's own default)
+#   DECODE_SHARE     default 0 (alternate one GPU command each, so the
+#                    display always gets time between decode steps)
+#   MAX_MEMORY       e.g. 48G
+#   MAX_CONTEXT      e.g. 128K
+#   PREFILL_MODE     e.g. bounded|full
+#   IDLE_RELEASE     e.g. 30m
+#   KV_FORMAT        e.g. int8|f16
+#   REASONING_EFFORT none|minimal|low|medium|high|xhigh|max
+#   SPLASH_CMD       launcher command, default splash-m1
+#   PI_PROVIDER_NAME provider entry in models.json, default Splash
+#
+# Extra arguments are passed to pi:  splash-up --continue
+#
+# NOTE: `splash pi` (the launcher's own client) rewrites the Splash provider
+# entry in models.json on every launch and would drop these samplingParams.
+
+set -u
+
+MODEL="${MODEL:-unsloth/Qwen3.8-27B-GGUF:UD-Q6_K_XL}"
+PORT="${PORT:-8100}"
+TEMPERATURE="${TEMPERATURE:-1.0}"
+TOP_P="${TOP_P:-0.95}"
+TOP_K="${TOP_K:-}"
+MIN_P="${MIN_P:-}"
+PRESENCE_PENALTY="${PRESENCE_PENALTY:-}"
+FREQUENCY_PENALTY="${FREQUENCY_PENALTY:-}"
+THINKING="${THINKING:-medium}"
+
+DISABLE_ANE="${DISABLE_ANE:-1}"
+PREFILL_BOUND_MS="${PREFILL_BOUND_MS:-500}"
+DECODE_SHARE="${DECODE_SHARE:-0}"
+MAX_MEMORY="${MAX_MEMORY:-}"
+MAX_CONTEXT="${MAX_CONTEXT:-}"
+PREFILL_MODE="${PREFILL_MODE:-}"
+IDLE_RELEASE="${IDLE_RELEASE:-}"
+KV_FORMAT="${KV_FORMAT:-}"
+REASONING_EFFORT="${REASONING_EFFORT:-}"
+SPLASH_CMD="${SPLASH_CMD:-splash-m1}"
+PI_PROVIDER_NAME="${PI_PROVIDER_NAME:-Splash}"
+
+MODELS_JSON="${PI_CODING_AGENT_DIR:-$HOME/.pi/agent}/models.json"
+BASE_URL="http://127.0.0.1:${PORT}"
+LOG_DIR="$HOME/Library/Logs/splash"
+LOG_FILE="$LOG_DIR/serve-${PORT}.log"
+
+die() { echo "splash-up: $*" >&2; exit 1; }
+
+# --- 1. Write sampling keys into the Splash provider of models.json -------
+python3 - "$MODELS_JSON" "$MODEL" "$PORT" "$TEMPERATURE" "$TOP_P" "$TOP_K" \
+    "$MIN_P" "$PRESENCE_PENALTY" "$FREQUENCY_PENALTY" <<'PYEOF' || die "failed to update models.json"
+import fcntl, json, os, stat, sys, tempfile
+from contextlib import suppress
+from pathlib import Path
+
+path = Path(sys.argv[1]).expanduser().resolve()
+model_id, port, temperature, top_p, top_k, min_p, presence, frequency = sys.argv[2:10]
+
+sampling = {}
+for key, raw in (("temperature", temperature), ("top_p", top_p), ("top_k", top_k),
+                 ("min_p", min_p), ("presence_penalty", presence),
+                 ("frequency_penalty", frequency)):
+    if raw:
+        number = float(raw)
+        sampling[key] = int(number) if key == "top_k" else number
+
+path.parent.mkdir(parents=True, exist_ok=True)
+lock_fd = os.open(path.parent, os.O_RDONLY)
+try:
+    fcntl.flock(lock_fd, fcntl.LOCK_EX)
+    config = json.loads(path.read_text()) if path.exists() else {}
+    providers = config.setdefault("providers", {})
+    provider = next(
+        (p for p in providers.values()
+         if p.get("baseUrl", "").rstrip("/").endswith(f":{port}/v1")
+         or p.get("baseUrl", "").rstrip("/").endswith(f":{port}")),
+        None,
+    )
+    if provider is None:
+        provider = {
+            "baseUrl": f"http://127.0.0.1:{port}/v1",
+            "api": "openai-completions",
+            "apiKey": "local",
+            "models": [],
+        }
+        providers[f"Splash:{port}"] = provider
+    model = next((m for m in provider["models"] if m.get("id") == model_id), None)
+    if model is None:
+        model = {"id": model_id, "reasoning": True, "input": ["text", "image"]}
+        provider["models"].append(model)
+    existing = dict(model.get("samplingParams") or {})
+    existing.update(sampling)
+    if existing:
+        model["samplingParams"] = existing
+    else:
+        model.pop("samplingParams", None)
+    # Build the new file first and validate it; only then swap, so a
+    # failure can never leave the original without its replacement.
+    fd, tmp = tempfile.mkstemp(dir=path.parent)
+    try:
+        with os.fdopen(fd, "w") as out:
+            json.dump(config, out, indent=2)
+            out.write("\n")
+        os.chmod(tmp, stat.S_IMODE(path.stat().st_mode) if path.exists() else 0o600)
+        json.loads(Path(tmp).read_text())
+        backup = path.with_suffix(path.suffix + ".bak")
+        if path.exists() and not backup.exists():
+            os.replace(path, backup)
+        os.replace(tmp, path)
+    finally:
+        with suppress(FileNotFoundError):
+            os.unlink(tmp)
+finally:
+    os.close(lock_fd)
+print(f"samplingParams -> {path} (provider for :{port}): "
+      f"{json.dumps(sampling) if sampling else '(none set)'}")
+PYEOF
+
+# --- 2. Make sure the server is ready on $PORT -----------------------------
+if curl -sf -m 2 "$BASE_URL/ready" >/dev/null 2>&1; then
+    echo "server already ready on :$PORT"
+else
+    echo "starting $SPLASH_CMD serve --model $MODEL --port $PORT ..."
+    mkdir -p "$LOG_DIR"
+    serve_args="--model $MODEL --port $PORT"
+    [ "$DISABLE_ANE" = "1" ] && serve_args="$serve_args --disable-ane"
+    [ -n "$PREFILL_BOUND_MS" ] && serve_args="$serve_args --prefill-bound-ms $PREFILL_BOUND_MS"
+    [ -n "$DECODE_SHARE" ]     && serve_args="$serve_args --decode-share $DECODE_SHARE"
+    [ -n "$MAX_MEMORY" ]       && serve_args="$serve_args --max-memory $MAX_MEMORY"
+    [ -n "$MAX_CONTEXT" ]      && serve_args="$serve_args --max-context $MAX_CONTEXT"
+    [ -n "$PREFILL_MODE" ]     && serve_args="$serve_args --prefill-mode $PREFILL_MODE"
+    [ -n "$IDLE_RELEASE" ]     && serve_args="$serve_args --idle-release $IDLE_RELEASE"
+    [ -n "$KV_FORMAT" ]        && serve_args="$serve_args --kv-format $KV_FORMAT"
+    [ -n "$REASONING_EFFORT" ] && serve_args="$serve_args --default-reasoning-effort $REASONING_EFFORT"
+
+    # Crash traces land in ~/Library/Logs/Splash/crash on the next failure.
+    # AGX_RELAX_CDM_CTXSTORE_TIMEOUT=1: the macOS GPU watchdog aborts sustained
+    # Metal work (kIOGPUCommandBufferCallbackErrorImpactingInteractivity) while
+    # the display is active; long prefills get killed without this.
+    AGX_RELAX_CDM_CTXSTORE_TIMEOUT=1 SPLASH_CRASH_TRACE=1 nohup "$SPLASH_CMD" serve $serve_args >>"$LOG_FILE" 2>&1 &
+    server_pid=$!
+    echo -n "waiting for ready (pid $server_pid; log $LOG_FILE) "
+    ready=0
+    i=0
+    while [ $i -lt 900 ]; do  # up to 15 minutes: first load includes download/build
+        if curl -sf -m 2 "$BASE_URL/ready" >/dev/null 2>&1; then ready=1; break; fi
+        if ! kill -0 "$server_pid" 2>/dev/null; then
+            echo
+            die "server process died; last log lines:"
+            tail -15 "$LOG_FILE" >&2
+        fi
+        echo -n "."
+        sleep 2
+        i=$((i + 1))
+    done
+    echo
+    [ $ready -eq 1 ] || die "server not ready after 15 minutes; see $LOG_FILE"
+    echo "server ready on :$PORT"
+fi
+
+# --- 3. Exec pi wired to it -------------------------------------------------
+command -v pi >/dev/null 2>&1 || die "pi not found in PATH"
+exec pi --provider "$PI_PROVIDER_NAME" --model "$MODEL" --thinking "$THINKING" "$@"

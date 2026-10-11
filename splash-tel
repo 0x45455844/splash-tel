@@ -1,0 +1,161 @@
+#!/usr/bin/env python3
+"""splash-tel: live memory / prefill / decode telemetry for a Splash server.
+
+Polls /status (and can dump /metrics) and renders a compact dashboard:
+  - prefill and decode throughput (aggregate + the batch currently running)
+  - actual and governor memory, KV pages, TTFT/ITL percentiles
+  - draft acceptance, queue/admission state, request counts
+
+Usage:
+  splash-tel                live dashboard, refresh every 1.0s (Ctrl+C quits)
+  splash-tel --once         single snapshot, then exit
+  splash-tel --interval 5   slower refresh
+  splash-tel --port 8100    or set SPLASH_PORT
+  splash-tel --prometheus   print the /metrics text once and exit
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import signal
+import sys
+import time
+import urllib.request
+
+DEFAULT_PORT = int(os.environ.get("SPLASH_PORT", "8100"))
+STOP = {"stop": False}
+
+
+def _stop(signum, frame):
+    STOP["stop"] = True
+
+
+def get(url: str, timeout: float = 3.0):
+    with urllib.request.urlopen(url, timeout=timeout) as response:
+        return response.read()
+
+
+def gb(nbytes) -> str:
+    if not isinstance(nbytes, (int, float)):
+        return "?"
+    return f"{nbytes / 2**30:6.2f} G"
+
+
+def num(value, fmt: str = "{}") -> str:
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        return fmt.format(value)
+    return "?"
+
+
+def line(label: str, left: str, right: str = "") -> str:
+    pad = " " * max(0, 10 - len(label))
+    return f"{label}{pad}{left:<46}{right}"
+
+
+def render(status: dict) -> str:
+    m = status.get("metrics", {})
+    mem = status.get("memory_actual", {})
+    gov = status.get("memory_governor", {})
+    kv = status.get("kv", {})
+    sched = status.get("scheduler", {})
+    req = status.get("requests", {})
+    adm = status.get("admission", {})
+
+    cpb = m.get("current_prefill_batch", {})
+    cdb = m.get("current_decode_batch", {})
+
+    def batch(b):
+        if not b.get("valid"):
+            return "idle"
+        return (
+            f"w{b.get('width', 0)} in={b.get('input_tokens', 0)} "
+            f"out={b.get('output_tokens', 0)} {b.get('wall_ms', 0):7.1f} ms "
+            f"-> {b.get('tokens_per_second', 0):7.1f} tok/s"
+        )
+
+    ttft = m.get("ttft_ms", {})
+    itl = m.get("itl_ms", {})
+    state = "READY" if status.get("ready") else "loading"
+    pressure = status.get("memory_pressure", "?")
+    out = [
+        f"== splash · {state} · memory pressure: {pressure}",
+        line("prefill", f"aggregate {num(m.get('prefill_tokens_per_second'), '{:.0f}')} tok/s",
+             f"total {num(m.get('prefill_input_tokens'))} tok"),
+        line("          ", batch(cpb)),
+        line("decode", f"aggregate {num(m.get('decode_tokens_per_second'), '{:.1f}')} tok/s",
+             f"total {num(m.get('decode_output_tokens'))} tok"),
+        line("          ", batch(cdb)),
+        line("draft", f"accept {num(m.get('draft_acceptance_rate'), '{:.0%}')}",
+             f"accepted {num(m.get('accepted_draft_tokens'))}/{num(m.get('drafted_tokens'))} drafted"),
+        line("latency", f"ttft p50 {num(ttft.get('p50'), '{:.0f}')} ms  p95 {num(ttft.get('p95'), '{:.0f}')} ms",
+             f"itl p50 {num(itl.get('p50'), '{:.1f}')} ms"),
+        line("memory", f"current {gb(mem.get('current_bytes'))}  peak {gb(mem.get('peak_bytes'))}"),
+        line("governor", f"limit {gb(gov.get('limit_bytes'))}  headroom {gb(gov.get('headroom_bytes'))}",
+             f"host free {gb(gov.get('host_available_bytes'))}"),
+        line("kv", f"pages {num(kv.get('pages_active'))} active / {num(kv.get('pages_cache'))} cache / "
+             f"{num(kv.get('pages_free'))} free", f"{gb(kv.get('allocated_bytes'))}"),
+        line("queue", f"queued {num(sched.get('queued'))}  prefill {num(sched.get('prefilling'))}  "
+             f"decode {num(sched.get('decoding'))}",
+             f"waiting {num(adm.get('waiting'))}"),
+        line("requests", f"submitted {num(req.get('submitted'))}  completed {num(req.get('completed'))}",
+             f"failed {num(req.get('failed'))}  cancelled {num(req.get('cancelled'))}"),
+        line("errors", f"capacity {num(m.get('capacity_failures'))}  metal {num(m.get('metal_failures'))}"),
+    ]
+    return "\n".join(out)
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description="Splash telemetry dashboard.")
+    parser.add_argument("--port", type=int, default=DEFAULT_PORT,
+                        help="server port (default: $SPLASH_PORT or 8100)")
+    parser.add_argument("--host", default="127.0.0.1")
+    parser.add_argument("--once", action="store_true", help="print one snapshot and exit")
+    parser.add_argument("--interval", type=float, default=1.0,
+                        help="refresh seconds for the live view (default: 1.0)")
+    parser.add_argument("--prometheus", action="store_true",
+                        help="print /metrics text once and exit")
+    args = parser.parse_args()
+
+    base = f"http://{args.host}:{args.port}"
+    if args.prometheus:
+        try:
+            sys.stdout.write(get(f"{base}/metrics").decode())
+            return 0
+        except Exception as error:
+            print(f"splash-tel: {error}", file=sys.stderr)
+            return 1
+
+    signal.signal(signal.SIGINT, _stop)
+    signal.signal(signal.SIGTERM, _stop)
+    failures = 0
+    while True:
+        try:
+            status = json.loads(get(f"{base}/status"))
+            failures = 0
+            frame = time.strftime("%H:%M:%S")
+            body = render(status)
+            if args.once:
+                print(body)
+                return 0
+            # Redraw in place, like watch(1).
+            sys.stdout.write(f"\x1b[H\x1b[J{frame}  {args.host}:{args.port}\n{body}\n")
+            sys.stdout.flush()
+        except Exception as error:
+            failures += 1
+            if args.once or failures > 120:
+                print(f"splash-tel: cannot reach {base}: {error}", file=sys.stderr)
+                return 1
+        if args.once:
+            break
+        for _ in range(int(args.interval * 10)):
+            if STOP["stop"]:
+                print()
+                return 0
+            time.sleep(0.1)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
