@@ -23,9 +23,25 @@ import signal
 import sys
 import time
 import urllib.request
+from pathlib import Path
 
 DEFAULT_PORT = int(os.environ.get("SPLASH_PORT", "8100"))
 STOP = {"stop": False}
+API_KEY = ""
+
+
+def resolve_api_key(port: int) -> str:
+    """The server API key: $SPLASH_API_KEY if set, else the per-port key
+    file, the same convention as `splash-ctl key`."""
+    key = os.environ.get("SPLASH_API_KEY", "")
+    if key:
+        return key
+    key_file = Path.home() / "Library/Application Support/Splash/api-keys" / str(port)
+    try:
+        key = key_file.read_text().strip()
+    except OSError:
+        return ""
+    return key
 
 # Live view of the in-flight prefill. The server exposes no total prompt
 # length, only the cumulative rows counter (a row is one token), so the best
@@ -43,7 +59,9 @@ def _stop(signum, frame):
 
 
 def get(url: str, timeout: float = 3.0):
-    with urllib.request.urlopen(url, timeout=timeout) as response:
+    headers = {"Authorization": f"Bearer {API_KEY}"} if API_KEY else {}
+    request = urllib.request.Request(url, headers=headers)
+    with urllib.request.urlopen(request, timeout=timeout) as response:
         return response.read()
 
 
@@ -153,6 +171,8 @@ def main() -> int:
                         help="print /metrics text once and exit")
     args = parser.parse_args()
 
+    global API_KEY
+    API_KEY = resolve_api_key(args.port)
     base = f"http://{args.host}:{args.port}"
     if args.prometheus:
         try:
@@ -181,7 +201,11 @@ def main() -> int:
         except Exception as error:
             failures += 1
             if args.once or failures > 120:
-                print(f"splash-tel: cannot reach {base}: {error}", file=sys.stderr)
+                hint = ""
+                if isinstance(error, urllib.error.HTTPError) and error.code == 401:
+                    hint = (" (server rejected the API key; check $SPLASH_API_KEY"
+                            " or ~/Library/Application Support/Splash/api-keys/)")
+                print(f"splash-tel: cannot reach {base}: {error}{hint}", file=sys.stderr)
                 return 1
         if args.once:
             break
