@@ -27,6 +27,16 @@ import urllib.request
 DEFAULT_PORT = int(os.environ.get("SPLASH_PORT", "8100"))
 STOP = {"stop": False}
 
+# Live view of the in-flight prefill. The server exposes no total prompt
+# length, only the cumulative rows counter (a row is one token), so the best
+# possible answer to "how much to go" is "N processed at R tok/s" while
+# scheduler.prefilling > 0. N counts since this splash-tel process started,
+# not since the prefill did.
+# The rows counter only ticks in 512-token steps about every 5 s, so the
+# rate is measured over a >=10 s window (always spans a tick) to keep the
+# number steady.
+RATE_WINDOW = {"t": None, "rows": None}
+
 
 def _stop(signum, frame):
     STOP["stop"] = True
@@ -54,7 +64,32 @@ def line(label: str, left: str, right: str = "") -> str:
     return f"{label}{pad}{left:<46}{right}"
 
 
-def render(status: dict) -> str:
+def prefill_progress(status: dict, last: dict) -> str:
+    sc = status.get("scheduler", {})
+    now = time.monotonic()
+    prefilling = sc.get("prefilling", 0) or 0
+    rows = sc.get("prefill_rows", 0) or 0
+    last.setdefault("processed", 0)
+    if "t" in last and prefilling:
+        last["processed"] += max(0, rows - last["rows"])
+    last.update(t=now, rows=rows)
+    w = RATE_WINDOW
+    if w["t"] is None:
+        w["t"], w["rows"] = now, rows
+        rate = 0.0
+    else:
+        rate = max(0.0, (rows - w["rows"]) / max(now - w["t"], 1e-9))
+        # Reset the window only on real progress, so a 5 s window that just
+        # missed a 512-row tick extends instead of flashing 0.
+        if now - w["t"] >= 10.0 and rows > w["rows"]:
+            w["t"], w["rows"] = now, rows
+    if prefilling:
+        return (f"IN PROGRESS  {last['processed']} tok at {rate:.0f} tok/s "
+                f"(no total exposed)")
+    return ""
+
+
+def render(status: dict, last: dict) -> str:
     m = status.get("metrics", {})
     mem = status.get("memory_actual", {})
     gov = status.get("memory_governor", {})
@@ -83,7 +118,7 @@ def render(status: dict) -> str:
         f"== splash · {state} · memory pressure: {pressure}",
         line("prefill", f"aggregate {num(m.get('prefill_tokens_per_second'), '{:.0f}')} tok/s",
              f"total {num(m.get('prefill_input_tokens'))} tok"),
-        line("          ", batch(cpb)),
+        line("          ", prefill_progress(status, last) or batch(cpb)),
         line("decode", f"aggregate {num(m.get('decode_tokens_per_second'), '{:.1f}')} tok/s",
              f"total {num(m.get('decode_output_tokens'))} tok"),
         line("          ", batch(cdb)),
@@ -130,12 +165,13 @@ def main() -> int:
     signal.signal(signal.SIGINT, _stop)
     signal.signal(signal.SIGTERM, _stop)
     failures = 0
+    last: dict = {}  # per-frame prefill-row state for the live progress line
     while True:
         try:
             status = json.loads(get(f"{base}/status"))
             failures = 0
             frame = time.strftime("%H:%M:%S")
-            body = render(status)
+            body = render(status, last)
             if args.once:
                 print(body)
                 return 0
