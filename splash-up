@@ -60,6 +60,12 @@ if [ -n "$MAX_CONTEXT" ]; then
         *[Kk]) CTX_TOKENS=$(( ${MAX_CONTEXT%?} * 1024 )) ;;
         *)     CTX_TOKENS="$MAX_CONTEXT" ;;
     esac
+    # splash-ctl only knows MAX_CONTEXT; normalize to raw tokens and export
+    # so every splash-ctl call below (up *and* restart) starts the server
+    # with --max-context — a restart that dropped the limit would just
+    # come back at the default and fail the check after it.
+    MAX_CONTEXT="$CTX_TOKENS"
+    export MAX_CONTEXT
 fi
 
 PI_PROVIDER_NAME="${PI_PROVIDER_NAME:-Splash}"
@@ -160,7 +166,7 @@ if [ -n "$CTX_TOKENS" ]; then
         echo "splash-up: live context is ${live} tokens, requested $MAX_CONTEXT ($CTX_TOKENS); restarting server"
         "$SPLASH_CTL_DIR/splash-ctl" restart "$PORT" || die "server restart failed"
         live="$(live_ctx)"
-        [ "$live" = "$CTX_TOKENS" ] || die "context is ${live:-?} after restart, expected $CTX_TOKENS"
+        [ "$live" = "$CTX_TOKENS" ] || die "context is ${live:-?} after restart (server log: $HOME/Library/Logs/splash/serve-${PORT}.log); expected $CTX_TOKENS"
     fi
 fi
 
