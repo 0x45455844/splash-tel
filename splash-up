@@ -2,13 +2,16 @@
 # splash-up — everyday launcher for Splash + pi.
 #
 # One command: make sure the Splash server is up on $PORT (delegated to
-# splash-ctl up), write the sampling keys into pi's models.json for the
-# Splash provider, then exec pi wired to it.
+# splash-ctl up), write the sampling keys + API key into pi's models.json
+# for the Splash provider, then exec pi wired to it.
 #
 # Keys (env vars; sampling keys are merged into models.json as
 # samplingParams and sent with every request):
 #   MODEL            HF repo id, default unsloth/Qwen3.8-27B-GGUF:UD-Q6_K_XL
 #   PORT             server port, default 8100
+#   CTX              server context limit, e.g. 128K (K = 1024 tokens);
+#                    MAX_CONTEXT is an alias. If the live server is running
+#                    at a different limit, splash-up restarts it.
 #   TEMPERATURE      default 1.0
 #   TOP_P            default 0.95
 #   TOP_K            default (unset -> engine default)
@@ -23,6 +26,10 @@
 # too.
 #   PI_PROVIDER_NAME provider entry in models.json, default Splash
 #
+# API key: the server always runs with its per-port key (splash-ctl key,
+# stored under ~/Library/Application Support/Splash/api-keys/); splash-up
+# writes that key into models.json so pi/scout authenticate against it.
+#
 # Extra arguments are passed to pi:  splash-up --continue
 #
 # NOTE: `splash pi` (the launcher's own client) rewrites the Splash provider
@@ -31,6 +38,8 @@
 # (status / stop / restart / logs).
 
 set -u
+
+die() { echo "splash-up: $*" >&2; exit 1; }
 
 MODEL="${MODEL:-unsloth/Qwen3.8-27B-GGUF:UD-Q6_K_XL}"
 PORT="${PORT:-8100}"
@@ -42,22 +51,34 @@ PRESENCE_PENALTY="${PRESENCE_PENALTY:-}"
 FREQUENCY_PENALTY="${FREQUENCY_PENALTY:-}"
 THINKING="${THINKING:-medium}"
 
+# Context limit: CTX=128K is the everyday spelling, MAX_CONTEXT (splash-ctl's
+# name) also works. Normalized to raw tokens for comparison with /status.
+MAX_CONTEXT="${MAX_CONTEXT:-${CTX:-}}"
+CTX_TOKENS=""
+if [ -n "$MAX_CONTEXT" ]; then
+    case "$MAX_CONTEXT" in
+        *[Kk]) CTX_TOKENS=$(( ${MAX_CONTEXT%?} * 1024 )) ;;
+        *)     CTX_TOKENS="$MAX_CONTEXT" ;;
+    esac
+fi
+
 PI_PROVIDER_NAME="${PI_PROVIDER_NAME:-Splash}"
 
 SPLASH_CTL_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 MODELS_JSON="${PI_CODING_AGENT_DIR:-$HOME/.pi/agent}/models.json"
 
-die() { echo "splash-up: $*" >&2; exit 1; }
+# Per-port server API key (splash-ctl generates it if missing).
+SPLASH_KEY=$("$SPLASH_CTL_DIR/splash-ctl" key "$PORT") || die "failed to read splash api key"
 
 # --- 1. Write sampling keys into the Splash provider of models.json -------
-python3 - "$MODELS_JSON" "$MODEL" "$PORT" "$TEMPERATURE" "$TOP_P" "$TOP_K" \
+python3 - "$MODELS_JSON" "$MODEL" "$PORT" "$SPLASH_KEY" "$TEMPERATURE" "$TOP_P" "$TOP_K" \
     "$MIN_P" "$PRESENCE_PENALTY" "$FREQUENCY_PENALTY" <<'PYEOF' || die "failed to update models.json"
 import fcntl, json, os, stat, sys, tempfile
 from contextlib import suppress
 from pathlib import Path
 
 path = Path(sys.argv[1]).expanduser().resolve()
-model_id, port, temperature, top_p, top_k, min_p, presence, frequency = sys.argv[2:10]
+model_id, port, api_key, temperature, top_p, top_k, min_p, presence, frequency = sys.argv[2:11]
 
 sampling = {}
 for key, raw in (("temperature", temperature), ("top_p", top_p), ("top_k", top_k),
@@ -83,10 +104,12 @@ try:
         provider = {
             "baseUrl": f"http://127.0.0.1:{port}/v1",
             "api": "openai-completions",
-            "apiKey": "local",
+            "apiKey": api_key,
             "models": [],
         }
         providers[f"Splash:{port}"] = provider
+    else:
+        provider["apiKey"] = api_key
     model = next((m for m in provider["models"] if m.get("id") == model_id), None)
     if model is None:
         model = {"id": model_id, "reasoning": True, "input": ["text", "image"]}
@@ -121,6 +144,25 @@ PYEOF
 
 # --- 2. Make sure the server is ready on $PORT -----------------------------
 "$SPLASH_CTL_DIR/splash-ctl" up "$PORT"
+
+# If a context limit was asked for but the live server runs at another one,
+# the up call would have no-op'd; restart so the limit actually takes effect.
+live_ctx() {
+    curl -sf -m 5 -H "Authorization: Bearer $SPLASH_KEY" \
+        "http://127.0.0.1:$PORT/status" 2>/dev/null \
+        | python3 -c 'import json,sys; print(json.load(sys.stdin).get("maximum_context_tokens", ""))' 2>/dev/null
+}
+
+if [ -n "$CTX_TOKENS" ]; then
+    live="$(live_ctx)"
+    [ -n "$live" ] || die "could not read the server's context limit from /status"
+    if [ "$live" != "$CTX_TOKENS" ]; then
+        echo "splash-up: live context is ${live} tokens, requested $MAX_CONTEXT ($CTX_TOKENS); restarting server"
+        "$SPLASH_CTL_DIR/splash-ctl" restart "$PORT" || die "server restart failed"
+        live="$(live_ctx)"
+        [ "$live" = "$CTX_TOKENS" ] || die "context is ${live:-?} after restart, expected $CTX_TOKENS"
+    fi
+fi
 
 # --- 3. Exec pi wired to it -------------------------------------------------
 command -v pi >/dev/null 2>&1 || die "pi not found in PATH"

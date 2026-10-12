@@ -3,11 +3,15 @@
 #
 #   splash-ctl up      [PORT]   start the server if not ready, wait until
 #                               /ready answers, and exit; tuning env vars below
+#                               (server always runs with its per-port API key)
 #   splash-ctl status  [PORT]   default; readiness, pid, uptime, log path
 #   splash-ctl stop    [PORT]   graceful stop: SIGINT (splash's Ctrl+C),
 #                               escalate to TERM, then KILL; frees the port
 #   splash-ctl restart [PORT]   stop (if running), then up
 #   splash-ctl logs    [PORT]   tail the serve log (Ctrl+C detaches)
+#   splash-ctl key     [PORT]   print the server API key (generates it if
+#                               missing); stored at
+#                               ~/Library/Application Support/Splash/api-keys/
 #
 # PORT defaults to $SPLASH_PORT, then 8100 — same as splash-up and splash-tel.
 #
@@ -69,7 +73,25 @@ esac
 
 LOG_FILE="$LOG_DIR/serve-${PORT}.log"
 PID_FILE="$LOG_DIR/serve-${PORT}.pid"
+KEY_DIR="$HOME/Library/Application Support/Splash/api-keys"
 BASE_URL="http://127.0.0.1:${PORT}"
+
+# The server's API key: $SPLASH_API_KEY if set, else a per-port key file,
+# generated once. We pass --api-key explicitly (instead of relying on splash
+# reading SPLASH_API_KEY itself) so the key is always knowable via `splash-ctl key`.
+api_key_for() {
+    if [ -n "${SPLASH_API_KEY:-}" ]; then
+        echo "$SPLASH_API_KEY"
+        return
+    fi
+    key_file="$KEY_DIR/$PORT"
+    if [ ! -s "$key_file" ]; then
+        mkdir -p "$KEY_DIR"
+        umask 077
+        openssl rand -hex 16 >"$key_file"
+    fi
+    cat "$key_file"
+}
 
 listener_pid() {
     lsof -nP -tiTCP:"$PORT" -sTCP:LISTEN 2>/dev/null | head -n 1
@@ -98,7 +120,7 @@ do_up() {
     fi
     echo "starting $SPLASH_CMD serve --model $MODEL --port $PORT ..."
     mkdir -p "$LOG_DIR"
-    serve_args="--model $MODEL --port $PORT"
+    serve_args="--model $MODEL --port $PORT --api-key $(api_key_for)"
     [ "$DISABLE_ANE" = "1" ] && serve_args="$serve_args --disable-ane"
     [ -n "$PREFILL_BOUND_MS" ] && serve_args="$serve_args --prefill-bound-ms $PREFILL_BOUND_MS"
     [ -n "$DECODE_SHARE" ]     && serve_args="$serve_args --decode-share $DECODE_SHARE"
@@ -206,11 +228,18 @@ do_logs() {
     exec tail -n 20 -f "$LOG_FILE"
 }
 
+do_key() {
+    [ $# -le 1 ] || { echo "splash-ctl: key takes at most a PORT" >&2; exit 1; }
+    [ $# -eq 1 ] && PORT=$1
+    api_key_for
+}
+
 case "$cmd" in
     status) do_status ;;
     up) do_up ;;
     stop) do_stop ;;
     restart) do_stop; do_up ;;
     logs) do_logs ;;
+    key) do_key ;;
     *) echo "splash-ctl: unknown command: $cmd (try: splash-ctl help)" >&2; exit 1 ;;
 esac
