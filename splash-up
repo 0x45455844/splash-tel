@@ -7,7 +7,9 @@
 #
 # Keys (env vars; sampling keys are merged into models.json as
 # samplingParams and sent with every request):
-#   MODEL            HF repo id, default unsloth/Qwen3.8-27B-GGUF:UD-Q6_K_XL
+#   MODEL            HF repo id, default huihui-ai/Huihui-Qwen3.8-27B-abliterated-GGUF:UD-Q6_K_XL;
+#                    unset on an interactive tty -> pick (1 = abliterated,
+#                    2 = stock unsloth, or paste any owner/repo[:variant] id)
 #   PORT             server port, default 8100
 #   CTX              server context limit, e.g. 128K (K = 1024 tokens);
 #                    MAX_CONTEXT is an alias. If the live server is running
@@ -41,8 +43,29 @@ set -u
 
 die() { echo "splash-up: $*" >&2; exit 1; }
 
-MODEL="${MODEL:-unsloth/Qwen3.8-27B-GGUF:UD-Q6_K_XL}"
+MODEL_DEFAULT="huihui-ai/Huihui-Qwen3.8-27B-abliterated-GGUF:UD-Q6_K_XL"
+MODEL_STOCK="unsloth/Qwen3.8-27B-GGUF:UD-Q6_K_XL"
 PORT="${PORT:-8100}"
+
+# No MODEL in the environment? Ask on an interactive tty; otherwise take the
+# default (abliterated) so non-tty/CI use stays deterministic.
+if [ -z "${MODEL:-}" ]; then
+    if [ -t 0 ]; then
+        echo "splash-up: which model for port $PORT?"
+        echo "  1) $MODEL_DEFAULT   (uncensored / abliterated)"
+        echo "  2) $MODEL_STOCK     (stock Qwen3.8-27B)"
+        printf 'splash-up: choice [1], or paste an owner/repo[:variant] id: '
+        read -r pick || pick=""
+        case "$pick" in
+            ''|1) MODEL="$MODEL_DEFAULT" ;;
+            2)    MODEL="$MODEL_STOCK" ;;
+            */*)  MODEL="$pick" ;;
+            *)    die "no such choice: '$pick' (1, 2, or an owner/repo[:variant] id)" ;;
+        esac
+    else
+        MODEL="$MODEL_DEFAULT"
+    fi
+fi
 TEMPERATURE="${TEMPERATURE:-1.0}"
 TOP_P="${TOP_P:-0.95}"
 TOP_K="${TOP_K:-}"
@@ -150,6 +173,17 @@ PYEOF
 
 # --- 2. Make sure the server is ready on $PORT -----------------------------
 "$SPLASH_CTL_DIR/splash-ctl" up "$PORT"
+
+# up no-ops on a ready server; if that one was started for another model,
+# bring it over to $MODEL (the runtime lock records which one it serves).
+live_model() {
+    python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("model",""))' \
+        "$HOME/Library/Application Support/Splash/runtime/serve-${PORT}.lock" 2>/dev/null
+}
+if [ "$(live_model)" != "$MODEL" ]; then
+    echo "splash-up: :$PORT serves '$(live_model)'; restarting with $MODEL"
+    "$SPLASH_CTL_DIR/splash-ctl" restart "$PORT" || die "server restart failed"
+fi
 
 # If a context limit was asked for but the live server runs at another one,
 # the up call would have no-op'd; restart so the limit actually takes effect.

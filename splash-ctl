@@ -16,7 +16,8 @@
 # PORT defaults to $SPLASH_PORT, then 8100 — same as splash-up and splash-tel.
 #
 # Serve tuning (env vars, all optional; unset = splash default unless noted):
-#   MODEL            HF repo id, default unsloth/Qwen3.8-27B-GGUF:UD-Q6_K_XL
+#   MODEL            HF repo id, default huihui-ai/Huihui-Qwen3.8-27B-abliterated-GGUF:UD-Q6_K_XL
+#                    (stock: unsloth/Qwen3.8-27B-GGUF:UD-Q6_K_XL)
 #   SPLASH_CMD       launcher command, default splash-m1
 #   DISABLE_ANE      default 1 (engine restarted itself without --disable-ane)
 #   PREFILL_BOUND_MS default 500 (the floor; display-stall aborts keep
@@ -44,7 +45,7 @@ SPLASH_CTL_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 PORT="${SPLASH_PORT:-8100}"
 LOG_DIR="$HOME/Library/Logs/splash"
 
-MODEL="${MODEL:-unsloth/Qwen3.8-27B-GGUF:UD-Q6_K_XL}"
+MODEL="${MODEL:-huihui-ai/Huihui-Qwen3.8-27B-abliterated-GGUF:UD-Q6_K_XL}"
 SPLASH_CMD="${SPLASH_CMD:-splash-m1}"
 DISABLE_ANE="${DISABLE_ANE:-1}"
 PREFILL_BOUND_MS="${PREFILL_BOUND_MS:-500}"
