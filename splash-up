@@ -66,6 +66,9 @@ if [ -z "${MODEL:-}" ]; then
         MODEL="$MODEL_DEFAULT"
     fi
 fi
+# splash-ctl reads MODEL from the environment (its own default otherwise); a
+# picked-but-unexported MODEL would silently come back as splash-ctl's default.
+export MODEL
 TEMPERATURE="${TEMPERATURE:-1.0}"
 TOP_P="${TOP_P:-0.95}"
 TOP_K="${TOP_K:-}"
@@ -183,6 +186,9 @@ live_model() {
 if [ "$(live_model)" != "$MODEL" ]; then
     echo "splash-up: :$PORT serves '$(live_model)'; restarting with $MODEL"
     "$SPLASH_CTL_DIR/splash-ctl" restart "$PORT" || die "server restart failed"
+    # Re-check: a restart that ignored MODEL would otherwise sail through and
+    # pi would start on a model the server is not actually serving.
+    [ "$(live_model)" = "$MODEL" ] || die "server still serves '$(live_model)' after restart, expected $MODEL (log: $HOME/Library/Logs/splash/serve-$PORT.log)"
 fi
 
 # If a context limit was asked for but the live server runs at another one,
