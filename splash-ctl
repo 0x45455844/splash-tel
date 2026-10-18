@@ -18,7 +18,8 @@
 # Serve tuning (env vars, all optional; unset = splash default unless noted):
 #   MODEL            HF repo id, default huihui-ai/Huihui-Qwen3.8-27B-abliterated-GGUF:UD-Q6_K_XL
 #                    (stock: unsloth/Qwen3.8-27B-GGUF:UD-Q6_K_XL)
-#   SPLASH_CMD       launcher command, default splash-m1
+#   SPLASH_CMD       launcher command, auto-detected: splash (native, M3+),
+#                    else splash-m1 (M2); set to override either
 #   DISABLE_ANE      default 1 (engine restarted itself without --disable-ane)
 #   PREFILL_BOUND_MS default 500 (the floor; display-stall aborts keep
 #                     halving it anyway; 2000 is splash's own default)
@@ -46,7 +47,6 @@ PORT="${SPLASH_PORT:-8100}"
 LOG_DIR="$HOME/Library/Logs/splash"
 
 MODEL="${MODEL:-huihui-ai/Huihui-Qwen3.8-27B-abliterated-GGUF:UD-Q6_K_XL}"
-SPLASH_CMD="${SPLASH_CMD:-splash-m1}"
 DISABLE_ANE="${DISABLE_ANE:-1}"
 PREFILL_BOUND_MS="${PREFILL_BOUND_MS:-500}"
 DECODE_SHARE="${DECODE_SHARE:-0}"
@@ -58,7 +58,7 @@ KV_FORMAT="${KV_FORMAT:-}"
 REASONING_EFFORT="${REASONING_EFFORT:-}"
 
 usage() {
-    sed -n '2,35p' "$0" | sed 's/^# \{0,1\}//'
+    sed -n '2,41p' "$0" | sed 's/^# \{0,1\}//'
     exit 1
 }
 
@@ -114,12 +114,38 @@ find_pid() {
 
 ready() { curl -sf -m 2 "$BASE_URL/ready" >/dev/null 2>&1; }
 
+# Engine launcher: $SPLASH_CMD if set, else auto-detect. `splash` is the
+# native engine (M3+); `splash-m1` is the port for M2. Needed only to start
+# a server; an already-running one is managed purely via the port.
+resolve_engine() {
+    if [ -n "${SPLASH_CMD:-}" ]; then
+        command -v "$SPLASH_CMD" >/dev/null 2>&1 || {
+            echo "splash-ctl: SPLASH_CMD '$SPLASH_CMD' not found in PATH" >&2
+            return 1
+        }
+        echo "$SPLASH_CMD"
+        return 0
+    fi
+    if command -v splash >/dev/null 2>&1; then
+        echo splash
+    elif command -v splash-m1 >/dev/null 2>&1; then
+        echo splash-m1
+    else
+        if [ "${1:-}" = start ]; then
+            echo "splash-ctl: no engine in PATH (looked for 'splash' and 'splash-m1')." >&2
+            echo "  M3+: brew install incoai/tap/splash    M2: see setup.sh / README" >&2
+        fi
+        return 1
+    fi
+}
+
 do_up() {
+    engine=$(resolve_engine start) || return 1
     if ready; then
         echo "server already ready on :$PORT"
         return 0
     fi
-    echo "starting $SPLASH_CMD serve --model $MODEL --port $PORT ..."
+    echo "starting $engine serve --model $MODEL --port $PORT ..."
     mkdir -p "$LOG_DIR"
     serve_args="--model $MODEL --port $PORT --api-key $(api_key_for)"
     [ "$DISABLE_ANE" = "1" ] && serve_args="$serve_args --disable-ane"
@@ -136,7 +162,7 @@ do_up() {
     # AGX_RELAX_CDM_CTXSTORE_TIMEOUT=1: the macOS GPU watchdog aborts sustained
     # Metal work (kIOGPUCommandBufferCallbackErrorImpactingInteractivity) while
     # the display is active; long prefills get killed without this.
-    AGX_RELAX_CDM_CTXSTORE_TIMEOUT=1 SPLASH_CRASH_TRACE=1 nohup "$SPLASH_CMD" serve $serve_args >>"$LOG_FILE" 2>&1 &
+    AGX_RELAX_CDM_CTXSTORE_TIMEOUT=1 SPLASH_CRASH_TRACE=1 nohup "$engine" serve $serve_args >>"$LOG_FILE" 2>&1 &
     server_pid=$!
     printf '%s\n' "$server_pid" >"$PID_FILE"
     echo -n "waiting for ready (pid $server_pid; log $LOG_FILE; stop with splash-ctl stop) "
