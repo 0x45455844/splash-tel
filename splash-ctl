@@ -139,6 +139,17 @@ resolve_engine() {
     fi
 }
 
+# Engine capability probe: the M1/M2 port (splash-m1) exposes the prefill
+# chunk tuning (--prefill-bound-ms / --prefill-mode); native splash (M3+)
+# keeps its ~500 ms prefill slicing internal and has no such flags. Ask
+# the resolved engine instead of hardcoding a name/version matrix — if a
+# future native release adds the flags, this starts using them for free.
+# Both engines print usage on 'serve --help' (exit 0); the m1 launcher
+# lists the passthrough flags in its own help.
+engine_supports() {
+    "$engine" serve --help 2>&1 | grep -q -- "$1"
+}
+
 do_up() {
     engine=$(resolve_engine start) || return 1
     if ready; then
@@ -149,11 +160,11 @@ do_up() {
     mkdir -p "$LOG_DIR"
     serve_args="--model $MODEL --port $PORT --api-key $(api_key_for)"
     [ "$DISABLE_ANE" = "1" ] && serve_args="$serve_args --disable-ane"
-    [ -n "$PREFILL_BOUND_MS" ] && serve_args="$serve_args --prefill-bound-ms $PREFILL_BOUND_MS"
+    [ -n "$PREFILL_BOUND_MS" ] && engine_supports --prefill-bound-ms && serve_args="$serve_args --prefill-bound-ms $PREFILL_BOUND_MS"
     [ -n "$DECODE_SHARE" ]     && serve_args="$serve_args --decode-share $DECODE_SHARE"
     [ -n "$MAX_MEMORY" ]       && serve_args="$serve_args --max-memory $MAX_MEMORY"
     [ -n "$MAX_CONTEXT" ]      && serve_args="$serve_args --max-context $MAX_CONTEXT"
-    [ -n "$PREFILL_MODE" ]     && serve_args="$serve_args --prefill-mode $PREFILL_MODE"
+    [ -n "$PREFILL_MODE" ]     && engine_supports --prefill-mode && serve_args="$serve_args --prefill-mode $PREFILL_MODE"
     [ -n "$IDLE_RELEASE" ]     && serve_args="$serve_args --idle-release $IDLE_RELEASE"
     [ -n "$KV_FORMAT" ]        && serve_args="$serve_args --kv-format $KV_FORMAT"
     [ -n "$REASONING_EFFORT" ] && serve_args="$serve_args --default-reasoning-effort $REASONING_EFFORT"
