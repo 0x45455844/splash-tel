@@ -37,10 +37,35 @@ splash-ctl stop          # graceful stop: SIGINT -> TERM -> KILL
 splash-ctl restart       # stop + up
 splash-ctl logs          # tail the serve log
 splash-ctl key           # print the per-port API key
+splash-ctl webui         # is the telemetry page up? (http://127.0.0.1:8101)
+splash-ctl webui stop    # kill the telemetry page (next `up` relaunches it)
 splash-tel               # live dashboard: prefill/decode tok/s, memory, KV
 splash-tel --once        # single snapshot
 splash-tel --prometheus  # raw /metrics
 ```
+
+## Webui (telemetry page)
+
+`splash-ctl up` launches **splash-webui** best-effort once the server is
+ready: a dark, monospace, dependency-free page on `http://127.0.0.1:<port+1>`
+(same telemetry as `splash-tel`, plus sparklines and a log tail), with
+**Stop** and **Restart** buttons. Loopback-only, no auth — page-token auth is
+the documented extension point if this Mac ever gains a second account.
+
+- **No Start button.** Restart while DOWN is the de-facto start (it re-runs
+  `splash-ctl restart`, which handles the down state).
+- **Survives `splash-ctl stop`:** the page flips to DOWN with a last-seen
+  timestamp and stays up until `splash-ctl webui stop` or reboot. There is
+  no LaunchAgent — after a reboot the page is gone until the next `up`
+  (connection refused is the accepted end state).
+- **Env inheritance:** the webui inherits the environment of the launching
+  `splash-ctl up`, so a Restart-from-page re-runs `up` with that env —
+  `CTX=128K splash-up` followed by a page-restart keeps 128K. Intentional.
+- **Port convention:** webui port = server port + 1, so two servers must run
+  on ports that differ by **≥ 2** (8100 and 8101 collide: 8101 would be both
+  server B and webui A).
+- If the webui can't bind (port taken, …), `up` warns and continues — the
+  server is the product, the webui is garnish.
 
 `splash-up` without `MODEL` in the environment asks on a tty:
 
@@ -81,6 +106,7 @@ context window just `CTX=256K splash-up`, and pin model memory with
 | --- | --- |
 | `~/Library/Logs/splash/serve-<port>.log` | server output |
 | `~/Library/Logs/splash/serve-<port>.pid` | pid, written by `up`, removed by `stop` |
+| `~/Library/Logs/splash/serve-<port>.webui.log` / `.webui.pid` | telemetry page (port + 1): launched best-effort by `up`, survives `stop`, killed by `splash-ctl webui stop` |
 | `~/Library/Application Support/Splash/api-keys/<port>` | per-port API key (generated once, `splash-ctl key`) |
 | `~/Library/Application Support/Splash/runtime/serve-<port>.lock` | which model the live server serves (`splash-up` checks this before reusing a running server) |
 | `~/.pi/agent/models.json` | the `Splash:<port>` provider entry + per-model samplingParams, maintained by `splash-up` (first edit keeps a `.bak`) |
@@ -88,7 +114,7 @@ context window just `CTX=256K splash-up`, and pin model memory with
 
 `status`/`stop` do not trust the pid file alone: the port listener is the
 ground truth, so an orphaned server from a crashed terminal is still
-manageable.
+manageable. Same pattern for the webui's pid file.
 
 ## Repo contents
 
@@ -96,6 +122,8 @@ manageable.
 - `splash-ctl` — server control: up / status / stop / restart / logs / key
 - `splash-up` — the everyday launcher: server + models.json + `exec pi`
 - `splash-tel` — live /status + /metrics dashboard
+- `splash-webui` — loopback-only telemetry page (port + 1): the same fields
+  as `splash-tel` plus sparklines, a log tail, and Stop/Restart buttons
 - `migrate-splash-home.sh` — one-off (2025-10-15): moved the splash-m1
   program tree from `~/Library/Application Support/Splash-M1` to
   `~/.tools/splash`; history, superseded by `setup.sh`

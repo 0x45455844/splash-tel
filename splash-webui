@@ -1,0 +1,438 @@
+#!/usr/bin/env python3
+"""splash-webui: slim telemetry-first web page for a Splash server.
+
+One loopback-only, python3-stdlib sidecar per server:
+  - serves the dashboard page on 127.0.0.1:<port+1>
+  - proxies /status with the per-port API key (the browser never sees it)
+  - stop/restart via splash-ctl (this sidecar reimplements no control logic)
+  - tails serve-<port>.log, which stays useful while the server is down
+
+Started by `splash-ctl up` (best-effort), survives `splash-ctl stop`, lives
+until reboot or `splash-ctl webui stop`. No auth: the bind address is
+127.0.0.1, so LAN access is impossible by construction.
+
+Port convention: webui port = server port + 1 (run two servers on ports
+that differ by >= 2).
+
+Usage:
+  splash-webui [--port 8100]   # server port; the page listens on 8101
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import subprocess
+import sys
+import threading
+import urllib.parse
+import urllib.request
+from datetime import datetime
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+DEFAULT_PORT = int(os.environ.get("SPLASH_PORT", "8100"))
+LOG_DIR = Path.home() / "Library/Logs/splash"
+KEY_DIR = Path.home() / "Library/Application Support/Splash/api-keys"
+
+PORT = 8100
+WEBUI_PORT = 8101
+API_KEY = ""
+PAGE = ""
+
+STATE = {"last_seen": None, "lock": threading.Lock()}
+OP = {"proc": None, "lock": threading.Lock()}
+UP_CACHE = {"pid": None, "lstart": ""}
+
+
+def resolve_api_key(port: int) -> str:
+    """$SPLASH_API_KEY if set, else the per-port key file — the same
+    convention as splash-ctl and splash-tel."""
+    key = os.environ.get("SPLASH_API_KEY", "")
+    if key:
+        return key
+    try:
+        return (KEY_DIR / str(port)).read_text().strip()
+    except OSError:
+        return ""
+
+
+def server_up_info() -> dict:
+    """pid + `ps lstart` of whatever listens on the server port (for the
+    header's 'up since'); cached per pid so the 1 Hz poll stays cheap."""
+    try:
+        out = subprocess.run(
+            ["lsof", "-nP", f"-tiTCP:{PORT}", "-sTCP:LISTEN"],
+            capture_output=True, text=True, timeout=2,
+        ).stdout.split()
+    except (OSError, subprocess.SubprocessError):
+        out = []
+    if out:
+        pid = out[0]
+        if UP_CACHE["pid"] != pid:
+            UP_CACHE["pid"] = pid
+            try:
+                UP_CACHE["lstart"] = subprocess.run(
+                    ["ps", "-o", "lstart=", "-p", pid],
+                    capture_output=True, text=True, timeout=2,
+                ).stdout.strip()
+            except (OSError, subprocess.SubprocessError):
+                UP_CACHE["lstart"] = ""
+        return {"pid": int(pid), "up_since": UP_CACHE["lstart"]}
+    UP_CACHE["pid"], UP_CACHE["lstart"] = None, ""
+    return {}
+
+
+def _reap(proc: subprocess.Popen) -> None:
+    proc.wait()
+    with OP["lock"]:
+        OP["proc"] = None
+
+
+class Handler(BaseHTTPRequestHandler):
+    server_version = "splash-webui/1"
+
+    def log_message(self, *args):  # keep the webui log for real output
+        pass
+
+    def _send(self, code: int, body: bytes, ctype: str = "application/json"):
+        self.send_response(code)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        self.wfile.write(body)
+
+    def _deny(self):
+        self.close_connection = True
+        self._send(403, b'{"error": "loopback only"}')
+
+    def do_GET(self):
+        if self.client_address[0] != "127.0.0.1":
+            return self._deny()
+        path = urllib.parse.urlsplit(self.path)
+        if path.path == "/":
+            return self._send(200, PAGE.encode(), "text/html; charset=utf-8")
+        if path.path == "/api/status":
+            return self._api_status()
+        if path.path == "/api/logs":
+            try:
+                lines = int(urllib.parse.parse_qs(path.query).get("lines", ["100"])[0])
+                lines = max(1, min(lines, 2000))
+            except ValueError:
+                return self._send(400, b'{"error": "lines must be a number"}')
+            return self._api_logs(lines)
+        return self._send(404, b'{"error": "not found"}')
+
+    def do_POST(self):
+        if self.client_address[0] != "127.0.0.1":
+            return self._deny()
+        if urllib.parse.urlsplit(self.path).path != "/api/ctl":
+            return self._send(404, b'{"error": "not found"}')
+        try:
+            length = int(self.headers.get("Content-Length") or 0)
+            body = json.loads(self.rfile.read(length) or b"{}")
+            action = body.get("action") if isinstance(body, dict) else None
+        except (ValueError, TypeError):
+            return self._send(400, b'{"error": "expected {\"action\": \"stop\"|\"restart\"}"}')
+        if action not in ("stop", "restart"):
+            return self._send(400, b'{"error": "action must be stop or restart"}')
+        with OP["lock"]:
+            if OP["proc"] is not None:
+                return self._send(409, b'{"error": "a control op is already in flight"}')
+            try:
+                # Own session: if the webui dies mid op, splash-ctl still
+                # completes it. stdout/stderr inherit the webui log.
+                proc = subprocess.Popen(
+                    ["splash-ctl", action, str(PORT)], start_new_session=True
+                )
+            except OSError as error:
+                return self._send(
+                    500,
+                    json.dumps({"error": f"could not spawn splash-ctl: {error}"}).encode(),
+                )
+            OP["proc"] = proc
+        threading.Thread(target=_reap, args=(proc,), daemon=True).start()
+        self._send(202, json.dumps({"accepted": True, "pid": proc.pid}).encode())
+
+    def _api_status(self):
+        url = f"http://127.0.0.1:{PORT}/status"
+        try:
+            headers = {"Authorization": f"Bearer {API_KEY}"} if API_KEY else {}
+            request = urllib.request.Request(url, headers=headers)
+            with urllib.request.urlopen(request, timeout=2.0) as response:
+                data = json.loads(response.read())
+            if not isinstance(data, dict):
+                raise ValueError("server /status did not return an object")
+            with STATE["lock"]:
+                STATE["last_seen"] = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+            data["webui"] = server_up_info()
+            self._send(200, json.dumps(data).encode())
+        except Exception:
+            with STATE["lock"]:
+                last_seen = STATE["last_seen"]
+            self._send(200, json.dumps({"down": True, "last_seen": last_seen}).encode())
+
+    def _api_logs(self, lines: int):
+        log = LOG_DIR / f"serve-{PORT}.log"
+        try:
+            # The log is unbounded; read only the last 64 KiB so a 1 Hz poll
+            # while the tail is expanded stays O(window), not O(log age).
+            size = log.stat().st_size
+            with open(log, "rb") as f:
+                if size > 65536:
+                    f.seek(size - 65536)
+                    f.readline()  # drop the partial first line
+                tail = f.read().splitlines()[-lines:]
+        except OSError:
+            tail = []
+        out = [line.decode("utf-8", "replace") for line in tail]
+        self._send(200, json.dumps({"lines": out}).encode())
+
+
+PAGE = """<!doctype html>
+<html><head><meta charset="utf-8">
+<title>splash · :__PORT__</title>
+<style>
+:root{color-scheme:dark}
+*{box-sizing:border-box}
+body{background:#0d1117;color:#c9d1d9;font:13px/1.55 ui-monospace,SFMono-Regular,Menlo,monospace;margin:0;padding:16px 20px}
+h1{font-size:14px;font-weight:600;margin:0 0 2px;display:flex;gap:12px;align-items:center;flex-wrap:wrap}
+#state{font-weight:700}
+#state.READY{color:#3fb950}#state.loading{color:#d29922}#state.DOWN{color:#f85149}
+.dim{color:#8b949e;font-weight:400}
+button{font:inherit;background:#21262d;color:#c9d1d9;border:1px solid #30363d;border-radius:6px;padding:2px 12px;cursor:pointer}
+button:disabled{opacity:.45;cursor:default}
+button.armed{background:#da3633;border-color:#f85149;color:#fff}
+#note{min-height:18px;color:#d29922;font-size:12px}
+table{border-collapse:collapse}
+th,td{text-align:left;padding:0 10px 0 0;white-space:pre}
+th{color:#8b949e;font-weight:600;width:84px}
+#grid.down{opacity:.35}
+h2{font-size:12px;color:#8b949e;font-weight:600;margin:16px 0 4px}
+canvas{display:block;width:100%;height:28px;margin:2px 0;background:#161b22;border-radius:4px}
+.slabel{font-size:11px;color:#8b949e}
+details{margin-top:16px}
+summary{cursor:pointer;color:#8b949e;font-size:12px}
+#copy{margin-left:10px;padding:0 8px;font-size:11px}
+pre{background:#161b22;padding:10px;border-radius:6px;max-height:320px;overflow:auto;font-size:11px;white-space:pre-wrap;margin:8px 0 0}
+</style></head><body>
+<h1>splash · :__PORT__ <span id="state">…</span><span id="meta" class="dim"></span><span style="flex:1"></span>
+<button id="b-stop" data-label="Stop">Stop</button>
+<button id="b-restart" data-label="Restart">Restart</button></h1>
+<div id="note"></div>
+<table id="grid"></table>
+<h2>last ≈ 10 min @ 1 Hz</h2>
+<div class="slabel">decode tok/s</div><canvas id="sp-decode" width="600" height="28"></canvas>
+<div class="slabel">prefill tok/s</div><canvas id="sp-prefill" width="600" height="28"></canvas>
+<div class="slabel">memory current (G)</div><canvas id="sp-mem" width="600" height="28"></canvas>
+<div class="slabel">kv allocated (G)</div><canvas id="sp-kv" width="600" height="28"></canvas>
+<details id="logs"><summary>log tail — last 100 lines of serve-__PORT__.log
+<button id="copy">copy</button></summary><pre id="logtext"></pre></details>
+<script>
+const CAP=600;
+const sparks={decode:[],prefill:[],mem:[],kv:[]};
+const sparkColor={decode:'#58a6ff',prefill:'#3fb950',mem:'#d29922',kv:'#bc8cff'};
+const $=id=>document.getElementById(id);
+const isN=v=>typeof v==='number'&&isFinite(v);
+const num=(v,f=x=>String(x))=>isN(v)?f(v):'?';
+const gb=v=>isN(v)?(v/2**30).toFixed(2)+' G':'?';
+const note=t=>{$('note').textContent=t};
+let inflight=null,inflightT0=0,prevState='',lastLog='',lastGood=null;
+const cur={down:false,ready:false};
+const armed={stop:null,restart:null};
+// client-side prefill progress, same logic as splash-tel: the rows counter
+// ticks in 512-token steps ~every 5 s, so measure over a >=10 s window that
+// resets only on real progress.
+const pref={started:false,lastRows:0,processed:0,wT:0,wRows:0};
+function prefillLine(s){
+  const sc=s.scheduler||{},prefilling=sc.prefilling||0,rows=sc.prefill_rows||0,now=performance.now();
+  if(pref.started&&prefilling)pref.processed+=Math.max(0,rows-pref.lastRows);
+  let out='';
+  if(pref.started){
+    const rate=Math.max(0,(rows-pref.wRows)/Math.max((now-pref.wT)/1000,1e-9));
+    if(now-pref.wT>=10000&&rows>pref.wRows){pref.wT=now;pref.wRows=rows}
+    if(prefilling)out=`IN PROGRESS  ${pref.processed} tok at ${rate.toFixed(0)} tok/s (no total exposed)`;
+  }else{
+    pref.wT=now;pref.wRows=rows; // first sighting: seed the rate window
+    if(prefilling)out='IN PROGRESS  0 tok at 0 tok/s (no total exposed)';
+  }
+  pref.started=true;pref.lastRows=rows;
+  return out;
+}
+function batch(b){
+  if(!b||!b.valid)return 'idle';
+  return `w${b.width??0} in=${b.input_tokens??0} out=${b.output_tokens??0} ${(b.wall_ms??0).toFixed(1).padStart(7)} ms -> ${(b.tokens_per_second??0).toFixed(1).padStart(7)} tok/s`;
+}
+function gridRows(s){
+  const m=s.metrics||{},mem=s.memory_actual||{},gov=s.memory_governor||{},kv=s.kv||{},
+        sc=s.scheduler||{},rq=s.requests||{},adm=s.admission||{},ttft=m.ttft_ms||{},itl=m.itl_ms||{};
+  return [
+    ['prefill',`aggregate ${num(m.prefill_tokens_per_second,v=>v.toFixed(0))} tok/s   total ${num(m.prefill_input_tokens)} tok`],
+    ['',prefillLine(s)||batch(m.current_prefill_batch)],
+    ['decode',`aggregate ${num(m.decode_tokens_per_second,v=>v.toFixed(1))} tok/s   total ${num(m.decode_output_tokens)} tok`],
+    ['',batch(m.current_decode_batch)],
+    ['draft',`accept ${num(m.draft_acceptance_rate,v=>(v*100).toFixed(0)+'%')}   accepted ${num(m.accepted_draft_tokens)}/${num(m.drafted_tokens)} drafted`],
+    ['latency',`ttft p50 ${num(ttft.p50,v=>v.toFixed(0))} ms  p95 ${num(ttft.p95,v=>v.toFixed(0))} ms   itl p50 ${num(itl.p50,v=>v.toFixed(1))} ms`],
+    ['memory',`current ${gb(mem.current_bytes)}  peak ${gb(mem.peak_bytes)}`],
+    ['governor',`limit ${gb(gov.limit_bytes)}  headroom ${gb(gov.headroom_bytes)}   host free ${gb(gov.host_available_bytes)}`],
+    ['kv',`pages ${num(kv.pages_active)} active / ${num(kv.pages_cache)} cache / ${num(kv.pages_free)} free   ${gb(kv.allocated_bytes)}`],
+    ['queue',`queued ${num(sc.queued)}  prefill ${num(sc.prefilling)}  decode ${num(sc.decoding)}   waiting ${num(adm.waiting)}`],
+    ['requests',`submitted ${num(rq.submitted)}  completed ${num(rq.completed)}   failed ${num(rq.failed)}  cancelled ${num(rq.cancelled)}`],
+    ['errors',`capacity ${num(m.capacity_failures)}  metal ${num(m.metal_failures)}`],
+  ];
+}
+function setState(st){
+  const el=$('state');
+  el.textContent=st;el.className=st;
+  if(st!==prevState){ // any state change disarms armed buttons
+    prevState=st;
+    for(const a of ['stop','restart'])if(armed[a]){clearTimeout(armed[a]);armed[a]=null}
+  }
+}
+function renderStatus(s){
+  lastGood=new Date();
+  cur.down=false;cur.ready=!!s.ready;
+  setState(s.ready?'READY':'loading');
+  const meta=[];
+  if(s.memory_pressure)meta.push('mem pressure: '+s.memory_pressure);
+  if(s.webui&&s.webui.up_since)meta.push('up since '+s.webui.up_since);
+  $('meta').textContent=meta.join(' · ');
+  $('grid').classList.remove('down');
+  const t=$('grid');t.innerHTML='';
+  for(const [label,value] of gridRows(s)){
+    const tr=document.createElement('tr');
+    const th=document.createElement('th');th.textContent=label;
+    const td=document.createElement('td');td.textContent=value;
+    tr.append(th,td);t.append(tr);
+  }
+  const m=s.metrics||{};
+  const vals={decode:m.decode_tokens_per_second,prefill:m.prefill_tokens_per_second,
+              mem:(s.memory_actual||{}).current_bytes,kv:(s.kv||{}).allocated_bytes};
+  for(const k in sparks){
+    const v=vals[k];
+    if(isN(v)){sparks[k].push((k==='mem'||k==='kv')?v/2**30:v);if(sparks[k].length>CAP)sparks[k].shift()}
+  }
+  drawSparks();
+}
+function drawSparks(){
+  for(const k in sparks){
+    const c=$('sp-'+k),ctx=c.getContext('2d'),vals=sparks[k];
+    ctx.clearRect(0,0,c.width,c.height);
+    if(vals.length<2)continue;
+    let max=-Infinity,min=Infinity;
+    for(const v of vals){if(v>max)max=v;if(v<min)min=v}
+    if(max-min<1e-9)max=min+1;
+    ctx.strokeStyle=sparkColor[k];ctx.lineWidth=1;ctx.beginPath();
+    for(let i=0;i<vals.length;i++){
+      const x=(i/(vals.length-1))*(c.width-1);
+      const y=c.height-2-((vals[i]-min)/(max-min))*(c.height-4);
+      i?ctx.lineTo(x,y):ctx.moveTo(x,y);
+    }
+    ctx.stroke();
+  }
+}
+function setDown(lastSeen){
+  cur.down=true;cur.ready=false;
+  setState('DOWN');
+  $('grid').classList.add('down');
+  $('meta').textContent='last seen '+(lastSeen||(lastGood?lastGood.toLocaleString():'never'));
+}
+function refreshBtns(){
+  for(const a of ['stop','restart']){
+    const b=$('b-'+a);
+    if(inflight){b.textContent='…';b.classList.remove('armed')}
+    else if(armed[a]){/* keep the armed label */}
+    else {b.textContent=b.dataset.label;b.classList.remove('armed')}
+  }
+  $('b-stop').disabled=!!inflight||cur.down;
+  $('b-restart').disabled=!!inflight;
+}
+function armBtn(a){
+  const b=$('b-'+a);
+  if(armed[a]){ // second click inside the window: fire
+    clearTimeout(armed[a]);armed[a]=null;
+    b.classList.remove('armed');b.textContent=b.dataset.label;
+    fire(a);return;
+  }
+  b.classList.add('armed');
+  b.textContent=(a==='stop'?'confirm stop':'confirm restart')+' · 3s';
+  armed[a]=setTimeout(()=>{armed[a]=null;b.classList.remove('armed');b.textContent=b.dataset.label},3000);
+}
+function fire(a){
+  // firing one button disarms the other (plan test 6: one op at a time)
+  const other=a==='stop'?'restart':'stop';
+  if(armed[other]){
+    clearTimeout(armed[other]);armed[other]=null;
+    const ob=$('b-'+other);ob.classList.remove('armed');ob.textContent=ob.dataset.label;
+  }
+  inflight=a;inflightT0=Date.now();note('');
+  fetch('/api/ctl',{method:'POST',headers:{'Content-Type':'application/json'},
+    body:JSON.stringify({action:a})})
+    .then(r=>{if(!r.ok){inflight=null;
+      note(r.status===409?'a control op is already in flight':'control request rejected')}})
+    .catch(()=>{inflight=null;note('could not reach the webui control endpoint')});
+}
+function tickButtons(){
+  if(inflight){
+    const timeout=(inflight==='restart'?16:2)*60000;
+    const done=inflight==='stop'?cur.down:cur.ready;
+    if(done||Date.now()-inflightT0>timeout)inflight=null;
+  }
+  refreshBtns();
+}
+async function fetchLogs(){
+  try{
+    const d=await (await fetch('/api/logs?lines=100')).json();
+    const txt=(d.lines||[]).join('\\n');
+    if(txt!==lastLog){lastLog=txt;$('logtext').textContent=txt||'(log empty or missing)'}
+  }catch(e){}
+}
+$('b-stop').onclick=()=>armBtn('stop');
+$('b-restart').onclick=()=>armBtn('restart');
+$('copy').addEventListener('click',async e=>{
+  e.preventDefault();
+  try{await navigator.clipboard.writeText($('logtext').textContent);
+    note('log copied');setTimeout(()=>note(''),1500)}catch(err){}
+});
+async function tick(){
+  try{
+    const d=await (await fetch('/api/status')).json();
+    d.down?setDown(d.last_seen):renderStatus(d);
+  }catch(e){
+    setDown(lastGood?lastGood.toLocaleString():null);
+  }
+  tickButtons();
+  if($('logs').open)fetchLogs();
+}
+setInterval(tick,1000);tick();
+</script></body></html>
+"""
+
+
+def main() -> int:
+    global PORT, WEBUI_PORT, API_KEY, PAGE
+    parser = argparse.ArgumentParser(description="Splash telemetry webui (loopback only).")
+    parser.add_argument("--port", type=int, default=DEFAULT_PORT,
+                        help="server port (default $SPLASH_PORT or 8100); the page listens on port+1")
+    args = parser.parse_args()
+    PORT = args.port
+    WEBUI_PORT = PORT + 1
+    API_KEY = resolve_api_key(PORT)
+    PAGE = PAGE_TEMPLATE.replace("__PORT__", str(PORT))
+    server = ThreadingHTTPServer(("127.0.0.1", WEBUI_PORT), Handler)
+    server.daemon_threads = True
+    print(f"splash-webui: page on http://127.0.0.1:{WEBUI_PORT} (server :{PORT})", flush=True)
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    return 0
+
+
+PAGE_TEMPLATE = PAGE
+
+
+if __name__ == "__main__":
+    sys.exit(main())

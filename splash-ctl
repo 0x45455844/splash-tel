@@ -12,6 +12,9 @@
 #   splash-ctl key     [PORT]   print the server API key (generates it if
 #                               missing); stored at
 #                               ~/Library/Application Support/Splash/api-keys/
+#   splash-ctl webui   [PORT]   webui status: listening? pid? server state?
+#   splash-ctl webui stop [PORT]  stop the webui (the page dies; the next
+#                               up relaunches it)
 #
 # PORT defaults to $SPLASH_PORT, then 8100 — same as splash-up and splash-tel.
 #
@@ -35,6 +38,9 @@
 # State lives in $HOME/Library/Logs/splash/ next to the server log:
 #   serve-<port>.log  server output (up writes it)
 #   serve-<port>.pid  written by up on start, removed by stop
+#   serve-<port>.webui.log / .webui.pid
+#                     the telemetry page on :<port+1>; up launches it
+#                     best-effort, it survives stop, kill with webui stop
 # A missing or stale pid file is fine: status and stop fall back to
 # whatever process is listening on the port, so a server started before
 # the pid file existed (like one orphaned after a terminal restart) is
@@ -58,7 +64,7 @@ KV_FORMAT="${KV_FORMAT:-}"
 REASONING_EFFORT="${REASONING_EFFORT:-}"
 
 usage() {
-    sed -n '2,41p' "$0" | sed 's/^# \{0,1\}//'
+    sed -n '2,47p' "$0" | sed 's/^# \{0,1\}//'
     exit 1
 }
 
@@ -69,8 +75,12 @@ case "$cmd" in
     -h|--help|help) usage ;;
 esac
 
-[ $# -le 1 ] || { echo "splash-ctl: $cmd takes at most a PORT" >&2; exit 1; }
-[ $# -eq 1 ] && PORT=$1
+if [ "$cmd" != webui ]; then
+    # webui takes a subcommand plus an optional PORT, so it parses its own args
+    [ $# -le 1 ] || { echo "splash-ctl: $cmd takes at most a PORT" >&2; exit 1; }
+    [ $# -eq 1 ] && PORT=$1
+fi
+
 
 LOG_FILE="$LOG_DIR/serve-${PORT}.log"
 PID_FILE="$LOG_DIR/serve-${PORT}.pid"
@@ -94,8 +104,12 @@ api_key_for() {
     cat "$key_file"
 }
 
+listener_pid_on() {
+    lsof -nP -tiTCP:"$1" -sTCP:LISTEN 2>/dev/null | head -n 1
+}
+
 listener_pid() {
-    lsof -nP -tiTCP:"$PORT" -sTCP:LISTEN 2>/dev/null | head -n 1
+    listener_pid_on "$PORT"
 }
 
 # The process that owns the server: the port listener is the ground truth;
@@ -154,6 +168,7 @@ do_up() {
     engine=$(resolve_engine start) || return 1
     if ready; then
         echo "server already ready on :$PORT"
+        launch_webui
         return 0
     fi
     echo "starting $engine serve --model $MODEL --port $PORT ..."
@@ -194,6 +209,44 @@ do_up() {
     echo
     [ $up_ready -eq 1 ] || { echo "splash-ctl: server not ready after 15 minutes; see $LOG_FILE" >&2; exit 1; }
     echo "server ready on :$PORT"
+    launch_webui
+}
+
+# The webui (splash-webui) on :PORT+1. Best-effort by design: the server is
+# the product, the webui is garnish — up never fails because of it. The port
+# convention (server port + 1) means two servers must run on ports that
+# differ by >= 2.
+launch_webui() {
+    webui_port=$((PORT + 1))
+    webui_pid_file="$LOG_DIR/serve-${PORT}.webui.pid"
+    webui_log="$LOG_DIR/serve-${PORT}.webui.log"
+    if [ -n "$(webui_listening_pid)" ]; then
+        return 0
+    fi
+    # A foreign process squatting on the webui port: warn and skip (the
+    # README promises a warning here), never touch the foreign process.
+    if listener=$(listener_pid_on "$webui_port"); [ -n "$listener" ]; then
+        echo "note: :$webui_port is held by pid $listener; skipping webui (server is fine; splash-ctl webui status will explain)"
+        return 0
+    fi
+    if ! command -v splash-webui >/dev/null 2>&1; then
+        echo "note: splash-webui not in PATH; skipping webui (re-run setup.sh to install)"
+        return 0
+    fi
+    nohup splash-webui --port "$PORT" >>"$webui_log" 2>&1 &
+    webui_pid=$!
+    printf '%s\n' "$webui_pid" >"$webui_pid_file"
+    i=0
+    while [ $i -lt 10 ] && [ -z "$(webui_listening_pid)" ]; do
+        sleep 0.5
+        i=$((i + 1))
+    done
+    if [ -z "$(webui_listening_pid)" ]; then
+        rm -f "$webui_pid_file"
+        echo "note: webui failed to listen on :$webui_port (see $webui_log); continuing without it"
+    else
+        echo "webui  http://127.0.0.1:$webui_port  (kill it with splash-ctl webui stop)"
+    fi
 }
 
 do_status() {
@@ -272,6 +325,90 @@ do_key() {
     api_key_for
 }
 
+do_webui() {
+    # `webui [PORT]` = status for PORT; `webui stop [PORT]` stops it. A bare
+    # numeric first arg is a PORT (sub stays status).
+    sub=status
+    if [ $# -ge 1 ]; then
+        case "$1" in
+            *[!0-9]*) sub=$1; shift ;;
+            *) ;;  # bare PORT: sub stays status, PORT set below
+        esac
+    fi
+    [ $# -le 1 ] || { echo "splash-ctl: webui $sub takes at most a PORT" >&2; exit 1; }
+    [ $# -eq 1 ] && PORT=$1
+    case "$sub" in
+        status) do_webui_status ;;
+        stop) do_webui_stop ;;
+        *) echo "splash-ctl: unknown webui command: $sub (status | stop)" >&2; exit 1 ;;
+    esac
+}
+
+webui_pid_file() { echo "$LOG_DIR/serve-${PORT}.webui.pid"; }
+
+# Is the splash-webui for this server port the one listening on PORT+1?
+# The listener is the ground truth (same pattern as the server itself);
+# the pid file is a convenience and can go stale.
+webui_listening_pid() {
+    pid=$(listener_pid_on "$((PORT + 1))")
+    [ -n "$pid" ] && ps -o command= -p "$pid" 2>/dev/null | grep -q splash-webui && echo "$pid"
+}
+
+do_webui_status() {
+    webui_port=$((PORT + 1))
+    pid_file=$(webui_pid_file)
+    if pid=$(webui_listening_pid); then
+        echo "webui  :$webui_port  listening  pid $pid"
+    elif listener=$(listener_pid_on "$webui_port"); [ -n "$listener" ]; then
+        echo "webui  not listening; :$webui_port is held by pid $listener (free it to run the webui)"
+    elif [ -s "$pid_file" ] && kill -0 "$(cat "$pid_file")" 2>/dev/null; then
+        echo "webui  not listening; stale pid file claims pid $(cat "$pid_file")"
+    else
+        echo "webui  not running (splash-ctl up launches it; it dies at reboot)"
+    fi
+    if ready; then
+        echo "server :$PORT  READY"
+    elif pid=$(find_pid); then
+        echo "server :$PORT  loading / not ready yet (pid $pid)"
+    else
+        echo "server :$PORT  not running"
+    fi
+    return 0
+}
+
+do_webui_stop() {
+    webui_port=$((PORT + 1))
+    pid_file=$(webui_pid_file)
+    if pid=$(webui_listening_pid); then
+        echo "stopping webui pid $pid (:$webui_port)"
+        kill -TERM "$pid" 2>/dev/null || true
+        i=0
+        while [ $i -lt 5 ] && kill -0 "$pid" 2>/dev/null; do sleep 1; i=$((i + 1)); done
+        kill -0 "$pid" 2>/dev/null && kill -KILL "$pid" 2>/dev/null || true
+        rm -f "$pid_file"
+        echo "webui stopped"
+        return 0
+    fi
+    if [ -s "$pid_file" ]; then
+        stale=$(cat "$pid_file")
+        # Identity guard: only kill a pid that still looks like splash-webui,
+        # so a recycled pid never takes down an innocent process.
+        if kill -0 "$stale" 2>/dev/null && ps -o command= -p "$stale" 2>/dev/null | grep -q splash-webui; then
+            kill -TERM "$stale" 2>/dev/null || true
+            i=0
+            while [ $i -lt 5 ] && kill -0 "$stale" 2>/dev/null; do sleep 1; i=$((i + 1)); done
+            kill -0 "$stale" 2>/dev/null && kill -KILL "$stale" 2>/dev/null || true
+            echo "webui not listening on :$webui_port; killed stale pid $stale from pid file"
+        else
+            echo "webui not listening on :$webui_port; no live process to kill"
+        fi
+        rm -f "$pid_file"
+    else
+        echo "webui for :$webui_port not running"
+    fi
+    return 0
+}
+
 case "$cmd" in
     status) do_status ;;
     up) do_up ;;
@@ -279,5 +416,6 @@ case "$cmd" in
     restart) do_stop; do_up ;;
     logs) do_logs ;;
     key) do_key ;;
+    webui) do_webui "$@" ;;
     *) echo "splash-ctl: unknown command: $cmd (try: splash-ctl help)" >&2; exit 1 ;;
 esac

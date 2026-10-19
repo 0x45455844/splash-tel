@@ -32,7 +32,7 @@ chip_gen=$(sysctl -n machdep.cpu.brand_string 2>/dev/null \
 
 SRC_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 DEST_DIR="$HOME/.local/bin"
-for script in splash-ctl splash-up splash-tel; do
+for script in splash-ctl splash-up splash-tel splash-webui; do
     [ -f "$SRC_DIR/$script" ] || die "missing $script next to setup.sh"
 done
 
@@ -42,11 +42,11 @@ done
 # scripts to be in ~/.local/bin already.
 install_scripts() {
     mkdir -p "$DEST_DIR"
-    for script in splash-ctl splash-up splash-tel; do
+    for script in splash-ctl splash-up splash-tel splash-webui; do
         cp "$SRC_DIR/$script" "$DEST_DIR/$script"
         chmod +x "$DEST_DIR/$script"
     done
-    echo "==> installed splash-ctl / splash-up / splash-tel -> $DEST_DIR"
+    echo "==> installed splash-ctl / splash-up / splash-tel / splash-webui -> $DEST_DIR"
 }
 install_scripts
 
@@ -102,6 +102,8 @@ Done. What to do next (fresh terminal):
     splash-ctl stop        stop the server (frees the ~20 GB+ of model memory)
     splash-ctl logs        watch the serve log
     splash-tel             live tok/s / memory / KV dashboard
+    splash-ctl webui       status of the web page (http://127.0.0.1:8101 when
+                           the server runs on 8100; `up` launches it)
 
 The server outlives the terminal that started it; manage it with splash-ctl.
 EOF
