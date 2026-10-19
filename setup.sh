@@ -43,6 +43,9 @@ done
 install_scripts() {
     mkdir -p "$DEST_DIR"
     for script in splash-ctl splash-up splash-tel splash-webui; do
+        # A destination that is already a symlink into this repo is current by
+        # definition; cp would fail (source == destination) and abort set -eu.
+        [ "$DEST_DIR/$script" -ef "$SRC_DIR/$script" ] && continue
         cp "$SRC_DIR/$script" "$DEST_DIR/$script"
         chmod +x "$DEST_DIR/$script"
     done
