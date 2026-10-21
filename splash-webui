@@ -9,7 +9,10 @@ One loopback-only, python3-stdlib sidecar per server:
 
 Started by `splash-ctl up` (best-effort), survives `splash-ctl stop`, lives
 until reboot or `splash-ctl webui stop`. No auth: the bind address is
-127.0.0.1, so LAN access is impossible by construction.
+127.0.0.1, so LAN access is impossible by construction. Two guards cover
+what the bind address cannot: a Host allow-list (DNS rebinding would hand a
+browser page loopback access) and a same-site check on control POSTs (any
+web page can otherwise fire a no-preflight POST at 127.0.0.1).
 
 Port convention: webui port = server port + 1 (run two servers on ports
 that differ by >= 2).
@@ -26,13 +29,23 @@ import os
 import subprocess
 import sys
 import threading
+import urllib.error
 import urllib.parse
 import urllib.request
 from datetime import datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-DEFAULT_PORT = int(os.environ.get("SPLASH_PORT", "8100"))
+def _default_port() -> int:
+    raw = os.environ.get("SPLASH_PORT", "8100")
+    try:
+        return int(raw)
+    except ValueError:
+        print(f"splash-webui: bad SPLASH_PORT={raw!r}; using 8100", file=sys.stderr)
+        return 8100
+
+
+DEFAULT_PORT = _default_port()
 LOG_DIR = Path.home() / "Library/Logs/splash"
 KEY_DIR = Path.home() / "Library/Application Support/Splash/api-keys"
 
@@ -104,13 +117,42 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
-    def _deny(self):
+    def _deny(self, why: str = "loopback only"):
         self.close_connection = True
-        self._send(403, b'{"error": "loopback only"}')
+        self._send(403, json.dumps({"error": why}).encode())
+
+    def _host_ok(self) -> bool:
+        """Host must be loopback:<webui port>. A DNS-rebinding request
+        carries the attacker's domain here instead, so it dies right here."""
+        host = (self.headers.get("Host") or "").strip()
+        if host.startswith("["):
+            name, _, rest = host[1:].partition("]")
+            port = rest[1:] if rest.startswith(":") else ""
+        else:
+            name, _, port = host.partition(":")
+        return name in ("127.0.0.1", "localhost") and port in ("", str(WEBUI_PORT))
+
+    def _same_site(self) -> bool:
+        """Control POSTs must come from this page, not from some other
+        origin's fetch (a JSON body is not required to be sent as
+        application/json, so the browser's preflight guard cannot help).
+        No Sec-Fetch-Site and no Origin means a non-browser client, which
+        can only have reached us via loopback."""
+        sfs = (self.headers.get("Sec-Fetch-Site") or "").lower()
+        if sfs:
+            return sfs in ("none", "same-origin")
+        origin = self.headers.get("Origin") or ""
+        if origin:
+            parts = urllib.parse.urlsplit(origin)
+            return (parts.hostname in ("127.0.0.1", "localhost")
+                    and (parts.port or 80) == WEBUI_PORT)
+        return True
 
     def do_GET(self):
         if self.client_address[0] != "127.0.0.1":
             return self._deny()
+        if not self._host_ok():
+            return self._deny("bad Host")
         path = urllib.parse.urlsplit(self.path)
         if path.path == "/":
             return self._send(200, PAGE.encode(), "text/html; charset=utf-8")
@@ -128,6 +170,10 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         if self.client_address[0] != "127.0.0.1":
             return self._deny()
+        if not self._host_ok():
+            return self._deny("bad Host")
+        if not self._same_site():
+            return self._deny("cross-site control request blocked")
         if urllib.parse.urlsplit(self.path).path != "/api/ctl":
             return self._send(404, b'{"error": "not found"}')
         try:
@@ -165,14 +211,25 @@ class Handler(BaseHTTPRequestHandler):
                 data = json.loads(response.read())
             if not isinstance(data, dict):
                 raise ValueError("server /status did not return an object")
-            with STATE["lock"]:
-                STATE["last_seen"] = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-            data["webui"] = server_up_info()
-            self._send(200, json.dumps(data).encode())
-        except Exception:
-            with STATE["lock"]:
-                last_seen = STATE["last_seen"]
-            self._send(200, json.dumps({"down": True, "last_seen": last_seen}).encode())
+        except urllib.error.HTTPError as error:
+            # The server is alive but refusing us: usually a rotated key.
+            return self._down(f"server answered HTTP {error.code} "
+                              f"(stale API key? splash-ctl key)")
+        except ValueError:
+            return self._down("server replied but /status was not valid JSON")
+        except (TimeoutError, OSError) as error:
+            detail = getattr(error, "reason", None) or str(error) or type(error).__name__
+            return self._down(f"server unreachable ({detail})")
+        with STATE["lock"]:
+            STATE["last_seen"] = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        data["webui"] = server_up_info()
+        self._send(200, json.dumps(data).encode())
+
+    def _down(self, why: str):
+        with STATE["lock"]:
+            last_seen = STATE["last_seen"]
+        self._send(200, json.dumps({"down": True, "last_seen": last_seen,
+                                    "error": why}).encode())
 
     def _api_logs(self, lines: int):
         log = LOG_DIR / f"serve-{PORT}.log"
@@ -333,11 +390,11 @@ function drawSparks(){
     ctx.stroke();
   }
 }
-function setDown(lastSeen){
+function setDown(lastSeen,why){
   cur.down=true;cur.ready=false;
   setState('DOWN');
   $('grid').classList.add('down');
-  $('meta').textContent='last seen '+(lastSeen||(lastGood?lastGood.toLocaleString():'never'));
+  $('meta').textContent=(why?why+' \u00b7 ':'')+'last seen '+(lastSeen||(lastGood?lastGood.toLocaleString():'never'));
 }
 function refreshBtns(){
   for(const a of ['stop','restart']){
@@ -399,7 +456,7 @@ $('copy').addEventListener('click',async e=>{
 async function tick(){
   try{
     const d=await (await fetch('/api/status')).json();
-    d.down?setDown(d.last_seen):renderStatus(d);
+    d.down?setDown(d.last_seen,d.error):renderStatus(d);
   }catch(e){
     setDown(lastGood?lastGood.toLocaleString():null);
   }
