@@ -71,7 +71,8 @@ the documented extension point if this Mac ever gains a second account.
 
 1. `huihui-ai/Huihui-Qwen3.8-27B-abliterated-GGUF:UD-Q6_K_XL` (default, uncensored)
 2. `unsloth/Qwen3.8-27B-GGUF:UD-Q6_K_XL` (stock)
-3. or paste any `owner/repo[:variant]` HF id
+3. `peculiar-ragdoll/Nail-Qwen3.6-35B-A3B-GGUF:UD-Q6_K_XL` (MoE 35B, fastest decode; first start pulls a ~27 GB download)
+4. or paste any `owner/repo[:variant]` HF id
 
 The first `up` downloads the model + DFlash 2 draft and can take a while;
 `splash-ctl up` waits up to 15 minutes. The server outlives the terminal
@@ -81,7 +82,7 @@ that started it — manage it with `splash-ctl`, not the terminal.
 
 | Var | Default here | Meaning |
 | --- | --- | --- |
-| `MODEL` | abliterated Q6_K_XL | HF repo id `owner/repo[:variant]` |
+| `MODEL` | abliterated Q6_K_XL | HF repo id `owner/repo[:variant]`; on a tty the picker offers 1 = abliterated, 2 = stock, 3 = Nail 35B-A3B |
 | `PORT` | 8100 | server port |
 | `HOST` | 0.0.0.0 | bind address; `127.0.0.1` keeps the server local-only |
 | `ALLOWED_HOSTS` | — | space-separated extra Host names to accept (`--allowed-host`), e.g. the tailscale node name; not needed for IP clients |
