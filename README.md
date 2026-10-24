@@ -83,6 +83,8 @@ that started it — manage it with `splash-ctl`, not the terminal.
 | --- | --- | --- |
 | `MODEL` | abliterated Q6_K_XL | HF repo id `owner/repo[:variant]` |
 | `PORT` | 8100 | server port |
+| `HOST` | 0.0.0.0 | bind address; `127.0.0.1` keeps the server local-only |
+| `ALLOWED_HOSTS` | — | space-separated extra Host names to accept (`--allowed-host`), e.g. the tailscale node name; not needed for IP clients |
 | `CTX` / `MAX_CONTEXT` | engine default | context limit, `128K` = 128·1024 tokens; `splash-up` restarts the server if the live limit differs |
 | `SPLASH_CMD` | auto: `splash`, else `splash-m1` | engine launcher override |
 | `DISABLE_ANE` | 1 | the M2 engine kept restarting itself without this |
@@ -99,6 +101,24 @@ that started it — manage it with `splash-ctl`, not the terminal.
 Big-RAM note (128 GB): the engine sizes memory automatically; for the full
 context window just `CTX=256K splash-up`, and pin model memory with
 `MAX_MEMORY` if you ever need to.
+
+## Remote access (tailnet)
+
+The server binds `0.0.0.0` by default, so other tailnet machines can call it
+directly. Every route but `/health` and `/ready` requires the per-port API
+key, so tailnet exposure is safe:
+
+```sh
+splash-ctl key               # the key the client must send (bearer token)
+```
+
+On the other Mac, point whatever client you use (e.g. pi's `models.json`
+provider `baseUrl` + `apiKey`) at `http://100.90.65.49:8100/v1` with that
+key (this host's tailnet IP: `100.90.65.49` / `dykzei-macbook-23`). If the
+client connects by tailscale **name** instead of IP, allow that name here
+first: `ALLOWED_HOSTS=dykzei-macbook-23 splash-up`. To go local
+again: `HOST=127.0.0.1 splash-ctl up`. The webui telemetry page always
+stays bound to 127.0.0.1.
 
 ## Layout & state
 

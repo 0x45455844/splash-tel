@@ -23,6 +23,12 @@
 #                    (stock: unsloth/Qwen3.8-27B-GGUF:UD-Q6_K_XL)
 #   SPLASH_CMD       launcher command, auto-detected: splash (native, M3+),
 #                    else splash-m1 (M2); set to override either
+#   HOST             bind address, default 0.0.0.0 (all interfaces; every
+#                    route but /health and /ready requires the API key, so it
+#                    is safe over the tailnet); 127.0.0.1 to keep it local
+#   ALLOWED_HOSTS    space-separated extra Host names to accept (the clients'
+#                    view of this machine, e.g. the tailscale node name); not
+#                    needed when clients connect by IP
 #   DISABLE_ANE      default 1 (engine restarted itself without --disable-ane)
 #   PREFILL_BOUND_MS default 500 (the floor; display-stall aborts keep
 #                     halving it anyway; 2000 is splash's own default)
@@ -52,6 +58,8 @@ SPLASH_CTL_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 PORT="${SPLASH_PORT:-8100}"
 LOG_DIR="$HOME/Library/Logs/splash"
 
+HOST="${HOST:-0.0.0.0}"
+ALLOWED_HOSTS="${ALLOWED_HOSTS:-}"
 MODEL="${MODEL:-huihui-ai/Huihui-Qwen3.8-27B-abliterated-GGUF:UD-Q6_K_XL}"
 DISABLE_ANE="${DISABLE_ANE:-1}"
 PREFILL_BOUND_MS="${PREFILL_BOUND_MS:-500}"
@@ -175,6 +183,10 @@ do_up() {
     mkdir -p "$LOG_DIR"
     serve_args="--model $MODEL --port $PORT --api-key $(api_key_for)"
     [ "$DISABLE_ANE" = "1" ] && serve_args="$serve_args --disable-ane"
+    engine_supports --host && serve_args="$serve_args --host $HOST"
+    for h in $ALLOWED_HOSTS; do
+        engine_supports --allowed-host && serve_args="$serve_args --allowed-host $h"
+    done
     [ -n "$PREFILL_BOUND_MS" ] && engine_supports --prefill-bound-ms && serve_args="$serve_args --prefill-bound-ms $PREFILL_BOUND_MS"
     [ -n "$DECODE_SHARE" ]     && serve_args="$serve_args --decode-share $DECODE_SHARE"
     [ -n "$MAX_MEMORY" ]       && serve_args="$serve_args --max-memory $MAX_MEMORY"
