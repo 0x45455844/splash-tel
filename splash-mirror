@@ -1,0 +1,400 @@
+#!/usr/bin/env python3
+"""splash-mirror: start and stop a read-only telemetry mirror of another box.
+
+A mirror is a `splash-webui` running *here* that polls a Splash server running
+*there* (`splash-webui --server-host`). That is the only sane shape for
+watching a remote box: the webui has no auth and never leaves 127.0.0.1, so
+the sidecar belongs on the machine doing the looking, not the one being
+looked at. Nothing changes on the far box — it already answers /status for
+the tailnet.
+
+  splash-mirror                        list mirrors and whether they are up
+  splash-mirror m2 start               start it (idempotent)
+  splash-mirror m2 stop                stop it
+  splash-mirror m2 status              pid, url, and what the page sees now
+  splash-mirror add m2 100.90.65.49 [8100] [8201]
+  splash-mirror remove m2
+
+Names live in ~/Library/Application Support/Splash/mirrors.txt, one per line:
+
+  m2  100.90.65.49  8100  8201
+
+The bearer key is derived by convention: `api-keys/<name>-<port>`, next to the
+per-port keys splash-ctl writes. Keeping it under the mirror's own name is the
+whole point — `api-keys/<port>` is *this* box's key for that port, and a remote
+server answers every poll with 401.
+
+A mirror is read-only by construction: Stop/Restart shell out to a local
+splash-ctl and the log tail reads a local file, so splash-webui hides both and
+refuses them rather than acting on the wrong machine.
+
+Not a LaunchAgent: a mirror is something you look at, so it does not survive
+logout or reboot. Start it when you want it.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import re
+import signal
+import subprocess
+import sys
+import time
+import urllib.error
+import urllib.request
+from pathlib import Path
+
+SPLASH_HOME = Path.home() / "Library/Application Support/Splash"
+CONFIG = SPLASH_HOME / "mirrors.txt"
+LOG_DIR = Path.home() / "Library/Logs/splash"
+DEFAULT_PORT = int(os.environ.get("SPLASH_PORT", "8100"))
+
+
+class Mirror:
+    def __init__(self, name: str, host: str, port: int, webui_port: int):
+        self.name, self.host, self.port, self.webui_port = name, host, port, webui_port
+
+    @property
+    def key_file(self) -> Path:
+        return SPLASH_HOME / "api-keys" / f"{self.name}-{self.port}"
+
+    @property
+    def log_file(self) -> Path:
+        return LOG_DIR / f"mirror-{self.name}.log"
+
+    @property
+    def pid_file(self) -> Path:
+        return LOG_DIR / f"mirror-{self.name}.pid"
+
+    @property
+    def url(self) -> str:
+        return f"http://127.0.0.1:{self.webui_port}"
+
+    def __str__(self) -> str:
+        return f"{self.name}: {self.url} -> {self.host}:{self.port}"
+
+
+# --- config --------------------------------------------------------------------
+
+def load_mirrors() -> dict[str, Mirror]:
+    mirrors = {}
+    try:
+        lines = CONFIG.read_text().splitlines()
+    except OSError:
+        return mirrors
+    for line in lines:
+        line = line.split("#", 1)[0].strip()
+        if not line:
+            continue
+        parts = line.split()
+        if len(parts) < 2:
+            print(f"splash-mirror: {CONFIG}: bad line {line!r}", file=sys.stderr)
+            continue
+        name, host = parts[0], parts[1]
+        try:
+            port = int(parts[2]) if len(parts) > 2 else DEFAULT_PORT
+            webui_port = int(parts[3]) if len(parts) > 3 else port + 101
+        except ValueError:
+            print(f"splash-mirror: {CONFIG}: non-numeric port in {line!r}",
+                  file=sys.stderr)
+            continue
+        # The page port defaults to server port + 1, which is exactly the port
+        # this box's own webui holds — so a mirror needs its own. Give it one
+        # by default rather than making every entry spell it out.
+        mirrors[name] = Mirror(name, host, port, webui_port)
+    return mirrors
+
+
+def duplicate_ports(mirrors: dict[str, Mirror]) -> dict[int, list[str]]:
+    """Page ports claimed by more than one name. Two mirrors cannot share one:
+    whichever starts second finds the first one's listener on the port and,
+    being a listener of *a* mirror, reports itself healthy while every status
+    and stop acts on the other box's page."""
+    seen: dict[int, list[str]] = {}
+    for m in mirrors.values():
+        seen.setdefault(m.webui_port, []).append(m.name)
+    return {port: names for port, names in seen.items() if len(names) > 1}
+
+
+def save_mirrors(mirrors: dict[str, Mirror]) -> None:
+    CONFIG.parent.mkdir(parents=True, exist_ok=True)
+    body = "".join(f"{m.name}  {m.host}  {m.port}  {m.webui_port}\n"
+                   for m in mirrors.values())
+    CONFIG.write_text(body)
+
+
+# --- process -------------------------------------------------------------------
+
+def listener_pid(port: int) -> int | None:
+    """Whatever owns the port. The listener is the ground truth; the pid file
+    is a convenience (same rule splash-ctl follows), so a mirror started by
+    hand is still fully manageable."""
+    try:
+        out = subprocess.run(["lsof", "-nP", f"-tiTCP:{port}", "-sTCP:LISTEN"],
+                             capture_output=True, text=True, timeout=5).stdout.split()
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return int(out[0]) if out else None
+
+
+def mirror_command(pid: int) -> str:
+    try:
+        return subprocess.run(["ps", "-o", "command=", "-p", str(pid)],
+                              capture_output=True, text=True, timeout=5).stdout
+    except (OSError, subprocess.SubprocessError):
+        return ""
+
+
+def is_mirror(pid: int) -> bool:
+    cmd = mirror_command(pid)
+    return "splash-webui" in cmd and "--server-host" in cmd
+
+
+def is_this_mirror(pid: int, m: "Mirror") -> bool:
+    """A mirror of *this* entry, not merely some mirror. Without the target in
+    the comparison, two names sharing a page port make the second one believe
+    it is up while it is really looking at the first one's page."""
+    cmd = mirror_command(pid)
+    return (is_mirror(pid)
+            and re.search(rf"--server-host\s+{re.escape(m.host)}(\s|$)", cmd) is not None
+            and re.search(rf"--port\s+{m.port}(\s|$)", cmd) is not None)
+
+
+def webui_script() -> Path:
+    """Prefer the copy next to this script (they are one repo, and the
+    ~/.local/bin entries are symlinks into it), then PATH."""
+    here = Path(__file__).resolve().parent / "splash-webui"
+    if here.is_file():
+        return here
+    for entry in os.environ.get("PATH", "").split(os.pathsep):
+        candidate = Path(entry) / "splash-webui"
+        if candidate.is_file():
+            return candidate
+    sys.exit("splash-mirror: splash-webui not found; re-run setup.sh")
+
+
+def do_start(m: Mirror) -> int:
+    pid = listener_pid(m.webui_port)
+    if pid:
+        if not is_mirror(pid):
+            print(f"splash-mirror: :{m.webui_port} is held by pid {pid}, which is "
+                  f"not a mirror — free the port or edit {CONFIG}")
+            return 1
+        if not is_this_mirror(pid, m):
+            print(f"splash-mirror: :{m.webui_port} is already a mirror of a "
+                  f"different target (pid {pid}) — give {m.name} its own page "
+                  f"port in {CONFIG}, or stop that one first")
+            return 1
+        print(f"splash-mirror: {m} already up (pid {pid})")
+        return 0
+    if not m.key_file.is_file():
+        print(f"splash-mirror: no key at {m.key_file}\n"
+              f"               on {m.host}: splash-ctl key {m.port}\n"
+              f"               then:  printf '%s\\n' '<key>' > {m.key_file}"
+              f"  &&  chmod 600 {m.key_file}")
+        return 1
+    LOG_DIR.mkdir(parents=True, exist_ok=True)
+    argv = [sys.executable, str(webui_script()), "--port", str(m.port),
+            "--server-host", m.host, "--webui-port", str(m.webui_port),
+            "--key-file", str(m.key_file)]
+    with open(m.log_file, "ab") as log:
+        # Own session: this process dying must not take the mirror with it.
+        proc = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=log,
+                                stderr=log, start_new_session=True)
+    for _ in range(20):
+        if listener_pid(m.webui_port):
+            m.pid_file.write_text(f"{proc.pid}\n")
+            print(f"splash-mirror: {m.url} -> {m.host}:{m.port} (pid {proc.pid}, "
+                  f"read-only)  log: {m.log_file}")
+            return 0
+        if proc.poll() is not None:
+            print(f"splash-mirror: exited with code {proc.returncode}; "
+                  f"see {m.log_file}")
+            tail(m, 10)
+            return 1
+        time.sleep(0.5)
+    print(f"splash-mirror: not listening on :{m.webui_port} after 10s; "
+          f"see {m.log_file}")
+    return 1
+
+
+def do_stop(m: Mirror) -> int:
+    pid = listener_pid(m.webui_port)
+    if pid and not is_this_mirror(pid, m):
+        print(f"splash-mirror: :{m.webui_port} is held by pid {pid}, which is not "
+              f"this mirror — refusing to signal it")
+        return 1
+    source = "listener"
+    if not pid:
+        # No listener, so fall back to the pid file. That file is a
+        # convenience and it lies routinely: a reboot or an external kill
+        # leaves it behind, and its pid can be recycled by an unrelated
+        # process. Nothing here proves the pid is ours, so prove it before
+        # signalling it.
+        source = "pid file"
+        try:
+            pid = int(m.pid_file.read_text().strip())
+        except (OSError, ValueError):
+            print(f"splash-mirror: {m.name} is not running")
+            m.pid_file.unlink(missing_ok=True)
+            return 0
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            print(f"splash-mirror: {m.name} is not running (stale pid file: "
+                  f"{pid}) — removing it")
+            m.pid_file.unlink(missing_ok=True)
+            return 0
+        except PermissionError:
+            print(f"splash-mirror: pid {pid} from {m.pid_file} is not ours to "
+                  f"signal — remove that file if it is stale")
+            return 1
+        if not is_this_mirror(pid, m):
+            print(f"splash-mirror: pid {pid} from {m.pid_file} is not this "
+                  f"mirror — refusing to signal it")
+            return 1
+    try:
+        os.kill(pid, signal.SIGTERM)
+    except ProcessLookupError:
+        print(f"splash-mirror: {m.name} exited as we stopped it (pid {pid})")
+        m.pid_file.unlink(missing_ok=True)
+        return 0
+    for _ in range(20):
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            break
+        time.sleep(0.25)
+    else:
+        print(f"splash-mirror: pid {pid} ignored TERM; sending KILL")
+        try:
+            os.kill(pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+    m.pid_file.unlink(missing_ok=True)
+    print(f"splash-mirror: stopped {m.name} (pid {pid}, via {source})")
+    return 0
+
+
+def tail(m: Mirror, lines: int) -> None:
+    try:
+        data = m.log_file.read_bytes()[-4096:]
+    except OSError:
+        print(f"splash-mirror: no log at {m.log_file}")
+        return
+    for line in data.decode("utf-8", "replace").splitlines()[-lines:]:
+        print(f"    {line}")
+
+
+def probe(m: Mirror) -> str:
+    """What the page would show right now — the same /api/status the browser
+    polls, so this cannot disagree with the dashboard."""
+    try:
+        with urllib.request.urlopen(f"{m.url}/api/status", timeout=3) as r:
+            data = json.loads(r.read())
+    except urllib.error.HTTPError as error:
+        return f"webui answered HTTP {error.code}"
+    except (urllib.error.URLError, OSError, ValueError) as error:
+        return f"webui unreachable ({getattr(error, 'reason', error)})"
+    if data.get("down"):
+        return f"DOWN — {data.get('error')} (last seen {data.get('last_seen') or 'never'})"
+    bits = [f"ready={data.get('ready')}"]
+    for key in ("memory_pressure", "thermal_state"):
+        if data.get(key):
+            bits.append(f"{key}={data[key]}")
+    ctx = data.get("maximum_context_tokens")
+    if ctx:
+        bits.append(f"ctx={ctx}")
+    return " ".join(bits)
+
+
+def do_status(m: Mirror) -> int:
+    pid = listener_pid(m.webui_port)
+    if not pid:
+        print(f"{m.name}: down   ({m.url} -> {m.host}:{m.port})")
+        return 1
+    kind = ("mirror" if is_this_mirror(pid, m)
+            else "mirror of ANOTHER target" if is_mirror(pid)
+            else "NOT a mirror")
+    print(f"{m.name}: up     pid {pid} ({kind})  {m.url} -> {m.host}:{m.port}")
+    print(f"    key  {m.key_file}{'  ok' if m.key_file.is_file() else '  MISSING'}")
+    print(f"    live {probe(m)}")
+    return 0
+
+
+def do_list(mirrors: dict[str, Mirror]) -> int:
+    if not mirrors:
+        print(f"splash-mirror: no mirrors configured ({CONFIG})\n"
+              f"               splash-mirror add <name> <tailscale-ip> [port] [webui-port]")
+        return 0
+    rc = 0
+    for m in mirrors.values():
+        rc |= do_status(m)
+    return rc
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(
+        description="Start/stop a read-only splash telemetry mirror of another box.")
+    parser.add_argument("name", nargs="?", help="mirror name (omit to list all)")
+    parser.add_argument("action", nargs="?",
+                        help="start | stop | status (default status)")
+    parser.add_argument("--host", help="with add: the far box's address")
+    parser.add_argument("--port", type=int, help="with add: server port (default 8100)")
+    parser.add_argument("--webui-port", type=int,
+                        help="with add: local page port (default server port + 101)")
+    parser.add_argument("--add", metavar="NAME", help="add or update a mirror")
+    parser.add_argument("--remove", metavar="NAME", help="forget a mirror")
+    args = parser.parse_args()
+
+    mirrors = load_mirrors()
+    for port, names in duplicate_ports(mirrors).items():
+        print(f"splash-mirror: {CONFIG}: {', '.join(names)} all claim page port "
+              f":{port} — only one of them can be up at a time", file=sys.stderr)
+
+    if args.add:
+        if not args.host:
+            sys.exit("splash-mirror: --add needs --host")
+        port = args.port or DEFAULT_PORT
+        webui_port = args.webui_port or port + 101
+        clash = sorted(n for n, other in mirrors.items()
+                       if n != args.add and other.webui_port == webui_port)
+        if clash:
+            sys.exit(f"splash-mirror: page port :{webui_port} is already used by "
+                     f"{', '.join(clash)}; choose another --webui-port")
+        mirrors[args.add] = Mirror(args.add, args.host, port, webui_port)
+        save_mirrors(mirrors)
+        print(f"splash-mirror: saved {args.add} -> {args.host}:{port} "
+              f"(page :{webui_port}, key {SPLASH_HOME / 'api-keys' / f'{args.add}-{port}'})")
+        return 0
+
+    if args.remove:
+        if mirrors.pop(args.remove, None) is None:
+            print(f"splash-mirror: no such mirror: {args.remove}")
+            return 1
+        save_mirrors(mirrors)
+        print(f"splash-mirror: forgot {args.remove} (its key file is untouched)")
+        return 0
+
+    if not args.name:
+        return do_list(mirrors)
+
+    m = mirrors.get(args.name)
+    if m is None:
+        print(f"splash-mirror: no such mirror: {args.name}\n"
+              f"               known: {', '.join(mirrors) or 'none'}")
+        return 1
+    action = args.action or "status"
+    if action == "start":
+        return do_start(m)
+    if action == "stop":
+        return do_stop(m)
+    if action == "status":
+        return do_status(m)
+    sys.exit(f"splash-mirror: unknown action {action!r} (start | stop | status)")
+
+
+if __name__ == "__main__":
+    sys.exit(main())

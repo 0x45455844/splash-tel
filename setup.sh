@@ -32,7 +32,7 @@ chip_gen=$(sysctl -n machdep.cpu.brand_string 2>/dev/null \
 
 SRC_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 DEST_DIR="$HOME/.local/bin"
-for script in splash-ctl splash-up splash-tel splash-webui; do
+for script in splash-ctl splash-up splash-tel splash-webui splash-mirror; do
     [ -f "$SRC_DIR/$script" ] || die "missing $script next to setup.sh"
 done
 
@@ -42,14 +42,14 @@ done
 # scripts to be in ~/.local/bin already.
 install_scripts() {
     mkdir -p "$DEST_DIR"
-    for script in splash-ctl splash-up splash-tel splash-webui; do
+    for script in splash-ctl splash-up splash-tel splash-webui splash-mirror; do
         # A destination that is already a symlink into this repo is current by
         # definition; cp would fail (source == destination) and abort set -eu.
         [ "$DEST_DIR/$script" -ef "$SRC_DIR/$script" ] && continue
         cp "$SRC_DIR/$script" "$DEST_DIR/$script"
         chmod +x "$DEST_DIR/$script"
     done
-    echo "==> installed splash-ctl / splash-up / splash-tel / splash-webui -> $DEST_DIR"
+    echo "==> installed splash-ctl / splash-up / splash-tel / splash-webui / splash-mirror -> $DEST_DIR"
 }
 install_scripts
 

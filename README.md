@@ -42,6 +42,9 @@ splash-ctl webui stop    # kill the telemetry page (next `up` relaunches it)
 splash-tel               # live dashboard: prefill/decode tok/s, memory, KV
 splash-tel --once        # single snapshot
 splash-tel --prometheus  # raw /metrics
+splash-mirror            # another box's telemetry page: status of every mirror
+splash-mirror m2 start   # start the mirror -> http://127.0.0.1:8201
+splash-mirror m2 stop    # stop it
 ```
 
 ## Webui (telemetry page)
@@ -121,6 +124,45 @@ first: `ALLOWED_HOSTS=dykzei-macbook-23 splash-up`. To go local
 again: `HOST=127.0.0.1 splash-ctl up`. The webui telemetry page always
 stays bound to 127.0.0.1.
 
+### Mirroring another box's telemetry page
+
+The webui has no auth and never leaves 127.0.0.1, so to watch box **B** from
+box **A** you run the sidecar on **A** and point it at B. Nothing changes on
+B — it already answers `/status` for the tailnet:
+
+```sh
+# on B, once: the key its server expects
+splash-ctl key
+
+# on A: name the mirror, store the key under that name, start it
+splash-mirror --add m2 --host 100.90.65.49 --port 8100
+printf '%s\n' '<the key>' > ~/Library/Application\ Support/Splash/api-keys/m2-8100
+chmod 600 ~/Library/Application\ Support/Splash/api-keys/m2-8100
+splash-mirror m2 start      # -> http://127.0.0.1:8201
+splash-mirror               # every mirror, with a live probe of what it sees
+splash-mirror m2 stop
+```
+
+Names live in `~/Library/Application Support/Splash/mirrors.txt`; the key path
+is derived as `api-keys/<name>-<port>`. Both choices exist to prevent one
+specific mistake: `api-keys/<port>` is *this* box's key for that port, so a
+mirror that reuses it is 401 on every poll. The page port defaults to *server*
+port + 101 rather than +1 for the same reason — +1 is the port this box's own
+webui already holds.
+
+Under the hood a mirror is plain `splash-webui --server-host IP --webui-port N
+--key-file PATH`; `splash-mirror` only manages the pid, the log, and the flag
+plumbing, and adopts a mirror you started by hand because the port listener is
+the ground truth. It is **not** a LaunchAgent: a mirror is something you look
+at, so it does not survive logout or reboot.
+
+A mirror is **read-only**. Stop/Restart shell out to a local `splash-ctl` and
+the log tail reads a local file, so both would act on — and show — the wrong
+machine: `splash-webui` hides them, answers `/api/ctl` with 403 and `/api/logs`
+with 404 instead of quietly obeying, and the header names the target. The
+READY/DOWN light is unaffected: it comes from the `/status` fetch itself, not
+from a local probe.
+
 ## Layout & state
 
 | Path | What |
@@ -129,6 +171,9 @@ stays bound to 127.0.0.1.
 | `~/Library/Logs/splash/serve-<port>.pid` | pid, written by `up`, removed by `stop` |
 | `~/Library/Logs/splash/serve-<port>.webui.log` / `.webui.pid` | telemetry page (port + 1): launched best-effort by `up`, survives `stop`, killed by `splash-ctl webui stop` |
 | `~/Library/Application Support/Splash/api-keys/<port>` | per-port API key (generated once, `splash-ctl key`) |
+| `~/Library/Application Support/Splash/api-keys/<name>-<port>` | the key a **mirror** of another box uses (kept separate from `<port>`, which is this box's own) |
+| `~/Library/Application Support/Splash/mirrors.txt` | mirror names: `<name> <host> <server-port> <page-port>` |
+| `~/Library/Logs/splash/mirror-<name>.log` / `.pid` | the mirror's own output and pid |
 | `~/Library/Application Support/Splash/runtime/serve-<port>.lock` | which model the live server serves (`splash-up` checks this before reusing a running server) |
 | `~/.pi/agent/models.json` | the `Splash:<port>` provider entry + per-model samplingParams, maintained by `splash-up` (first edit keeps a `.bak`) |
 | `~/.tools/splash/` | splash-m1 program tree (M2 boxes only; `SPLASH_M1_HOME`) |
@@ -144,7 +189,11 @@ manageable. Same pattern for the webui's pid file.
 - `splash-up` — the everyday launcher: server + models.json + `exec pi`
 - `splash-tel` — live /status + /metrics dashboard
 - `splash-webui` — loopback-only telemetry page (port + 1): the same fields
-  as `splash-tel` plus sparklines, a log tail, and Stop/Restart buttons
+  as `splash-tel` plus sparklines, a log tail, and Stop/Restart buttons.
+  `--server-host` mirrors another box read-only; `--webui-port` and
+  `--key-file` keep that from colliding with this box's own page and key
+- `splash-mirror` — start/stop/status for those mirrors, by name, over a
+  `mirrors.txt` of names and a `api-keys/<name>-<port>` key convention
 - `migrate-splash-home.sh` — one-off (2025-10-15): moved the splash-m1
   program tree from `~/Library/Application Support/Splash-M1` to
   `~/.tools/splash`; history, superseded by `setup.sh`
