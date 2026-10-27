@@ -17,8 +17,20 @@ web page can otherwise fire a no-preflight POST at 127.0.0.1).
 Port convention: webui port = server port + 1 (run two servers on ports
 that differ by >= 2).
 
+**Remote mirror** (`--server-host <ip>`): poll a Splash server on another
+machine — normally another tailnet node — while the page keeps binding
+127.0.0.1 *here*. Only /status travels: the same HTTP route splash-tel
+uses, with the same bearer key. Stop/Restart and the log tail are then
+hidden, because both are inherently local — `splash-ctl` is a local
+subprocess and the log is a local file. On the wrong box a Stop button is
+worse than no button, so a mirror is read-only by construction in the same
+spirit that loopback mode is unreachable by construction. The tab and the
+header name the target, so two machines can never be confused.
+
 Usage:
   splash-webui [--port 8100]   # server port; the page listens on 8101
+  splash-webui --server-host IP --webui-port N [--key-file PATH]
+                               # mirror a remote server; page still binds loopback
 """
 
 from __future__ import annotations
@@ -51,7 +63,10 @@ KEY_DIR = Path.home() / "Library/Application Support/Splash/api-keys"
 
 PORT = 8100
 WEBUI_PORT = 8101
+SERVER_HOST = "127.0.0.1"
+REMOTE = False          # server host is not loopback: read-only mirror
 API_KEY = ""
+KEY_FILE = None         # set by main(); None = KEY_DIR/<port>
 PAGE = ""
 
 STATE = {"last_seen": None, "lock": threading.Lock()}
@@ -60,13 +75,18 @@ UP_CACHE = {"pid": None, "lstart": ""}
 
 
 def resolve_api_key(port: int) -> str:
-    """$SPLASH_API_KEY if set, else the per-port key file — the same
-    convention as splash-ctl and splash-tel."""
+    """$SPLASH_API_KEY if set, else the key file — by default the per-port
+    file, the same convention as splash-ctl and splash-tel.
+
+    Mirroring is where this bites: the per-port file holds *this machine's*
+    key for that port, so pointing --server-host at another box without
+    --key-file sends the wrong bearer token and every poll answers 401.
+    """
     key = os.environ.get("SPLASH_API_KEY", "")
     if key:
         return key
     try:
-        return (KEY_DIR / str(port)).read_text().strip()
+        return (KEY_FILE or KEY_DIR / str(port)).read_text().strip()
     except OSError:
         return ""
 
@@ -176,6 +196,12 @@ class Handler(BaseHTTPRequestHandler):
             return self._deny("cross-site control request blocked")
         if urllib.parse.urlsplit(self.path).path != "/api/ctl":
             return self._send(404, b'{"error": "not found"}')
+        if REMOTE:
+            # splash-ctl is a local subprocess: it would stop *this* box's
+            # server while the page claims to be showing another one.
+            return self._send(403, json.dumps(
+                {"error": "control is disabled: this page mirrors a remote "
+                          "server"}).encode())
         try:
             length = int(self.headers.get("Content-Length") or 0)
             body = json.loads(self.rfile.read(length) or b"{}")
@@ -203,7 +229,7 @@ class Handler(BaseHTTPRequestHandler):
         self._send(202, json.dumps({"accepted": True, "pid": proc.pid}).encode())
 
     def _api_status(self):
-        url = f"http://127.0.0.1:{PORT}/status"
+        url = f"http://{SERVER_HOST}:{PORT}/status"
         try:
             headers = {"Authorization": f"Bearer {API_KEY}"} if API_KEY else {}
             request = urllib.request.Request(url, headers=headers)
@@ -222,7 +248,12 @@ class Handler(BaseHTTPRequestHandler):
             return self._down(f"server unreachable ({detail})")
         with STATE["lock"]:
             STATE["last_seen"] = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-        data["webui"] = server_up_info()
+        if not REMOTE:
+            # server_up_info() lsofs the *local* port for the header's "up
+            # since". In mirror mode that is a different machine: the field
+            # would go blank or, worse, print this box's pid and uptime on
+            # the remote box's dashboard.
+            data["webui"] = server_up_info()
         self._send(200, json.dumps(data).encode())
 
     def _down(self, why: str):
@@ -232,6 +263,11 @@ class Handler(BaseHTTPRequestHandler):
                                     "error": why}).encode())
 
     def _api_logs(self, lines: int):
+        if REMOTE:
+            # The tail is a local file; a mirror would show this box's log
+            # under the remote box's header.
+            return self._send(404, json.dumps(
+                {"error": "log tail is local-only (remote mirror)"}).encode())
         log = LOG_DIR / f"serve-{PORT}.log"
         try:
             # The log is unbounded; read only the last 64 KiB so a 1 Hz poll
@@ -250,7 +286,7 @@ class Handler(BaseHTTPRequestHandler):
 
 PAGE = """<!doctype html>
 <html><head><meta charset="utf-8">
-<title>splash · :__PORT__</title>
+<title>splash · __TARGET__</title>
 <style>
 :root{color-scheme:dark}
 *{box-sizing:border-box}
@@ -275,7 +311,7 @@ summary{cursor:pointer;color:#8b949e;font-size:12px}
 #copy{margin-left:10px;padding:0 8px;font-size:11px}
 pre{background:#161b22;padding:10px;border-radius:6px;max-height:320px;overflow:auto;font-size:11px;white-space:pre-wrap;margin:8px 0 0}
 </style></head><body>
-<h1>splash · :__PORT__ <span id="state">…</span><span id="meta" class="dim"></span><span style="flex:1"></span>
+<h1>splash · __TARGET__ <span id="state">…</span><span id="meta" class="dim"></span><span style="flex:1"></span>
 <button id="b-stop" data-label="Stop">Stop</button>
 <button id="b-restart" data-label="Restart">Restart</button></h1>
 <div id="note"></div>
@@ -288,6 +324,7 @@ pre{background:#161b22;padding:10px;border-radius:6px;max-height:320px;overflow:
 <details id="logs"><summary>log tail — last 100 lines of serve-__PORT__.log
 <button id="copy">copy</button></summary><pre id="logtext"></pre></details>
 <script>
+const REMOTE=__REMOTE__;
 const CAP=600;
 const sparks={decode:[],prefill:[],mem:[],kv:[]};
 const sparkColor={decode:'#58a6ff',prefill:'#3fb950',mem:'#d29922',kv:'#bc8cff'};
@@ -446,6 +483,14 @@ async function fetchLogs(){
     if(txt!==lastLog){lastLog=txt;$('logtext').textContent=txt||'(log empty or missing)'}
   }catch(e){}
 }
+if(REMOTE){
+  // Both are local-only surfaces (a local subprocess, a local file).
+  // Hidden rather than greyed out: a disabled Stop on another box's
+  // dashboard still invites the click that stops this one.
+  $('b-stop').style.display='none';
+  $('b-restart').style.display='none';
+  $('logs').style.display='none';
+}
 $('b-stop').onclick=()=>armBtn('stop');
 $('b-restart').onclick=()=>armBtn('restart');
 $('copy').addEventListener('click',async e=>{
@@ -461,7 +506,7 @@ async function tick(){
     setDown(lastGood?lastGood.toLocaleString():null);
   }
   tickButtons();
-  if($('logs').open)fetchLogs();
+  if(!REMOTE&&$('logs').open)fetchLogs();
 }
 setInterval(tick,1000);tick();
 </script></body></html>
@@ -469,18 +514,53 @@ setInterval(tick,1000);tick();
 
 
 def main() -> int:
-    global PORT, WEBUI_PORT, API_KEY, PAGE
+    global PORT, WEBUI_PORT, SERVER_HOST, REMOTE, API_KEY, KEY_FILE, PAGE
     parser = argparse.ArgumentParser(description="Splash telemetry webui (loopback only).")
     parser.add_argument("--port", type=int, default=DEFAULT_PORT,
                         help="server port (default $SPLASH_PORT or 8100); the page listens on port+1")
+    parser.add_argument("--server-host", default="127.0.0.1",
+                        help="splash server to poll; anything but loopback starts a "
+                             "read-only mirror (control and log tail are local-only)")
+    parser.add_argument("--webui-port", type=int,
+                        help="page port (default server port + 1; set it when "
+                             "mirroring a port this box also uses)")
+    parser.add_argument("--key-file",
+                        help="bearer key file (default the per-port file; a remote "
+                             "server needs its own key, not this box's)")
     args = parser.parse_args()
     PORT = args.port
-    WEBUI_PORT = PORT + 1
+    SERVER_HOST = args.server_host.strip() or "127.0.0.1"
+    REMOTE = SERVER_HOST not in ("127.0.0.1", "localhost")
+    WEBUI_PORT = args.webui_port or PORT + 1
+    KEY_FILE = Path(args.key_file).expanduser() if args.key_file else None
     API_KEY = resolve_api_key(PORT)
-    PAGE = PAGE_TEMPLATE.replace("__PORT__", str(PORT))
+    if REMOTE:
+        # resolve_api_key() prefers $SPLASH_API_KEY over any file, so name
+        # where the key actually came from instead of guessing the file did.
+        env_key = os.environ.get("SPLASH_API_KEY", "")
+        source = "$SPLASH_API_KEY" if env_key else str(KEY_FILE or KEY_DIR / str(PORT))
+        if not API_KEY:
+            print(f"splash-webui: no key for {SERVER_HOST}:{PORT} — every poll will "
+                  f"401. Pass --key-file (on that box: splash-ctl key) or set "
+                  f"SPLASH_API_KEY.", file=sys.stderr)
+        else:
+            note = ""
+            if not env_key and KEY_FILE is None:
+                note = (" — this box's own per-port key, so the far server will "
+                        "401 every poll. Pass --key-file with its key.")
+            elif env_key and KEY_FILE is not None:
+                note = f" — $SPLASH_API_KEY overrides --key-file ({KEY_FILE})."
+            print(f"splash-webui: mirroring {SERVER_HOST}:{PORT} with the key from "
+                  f"{source}{note}", file=sys.stderr)
+    target = f"{SERVER_HOST}:{PORT} · read-only" if REMOTE else f":{PORT}"
+    PAGE = (PAGE_TEMPLATE.replace("__PORT__", str(PORT))
+            .replace("__TARGET__", target)
+            .replace("__REMOTE__", "true" if REMOTE else "false"))
     server = ThreadingHTTPServer(("127.0.0.1", WEBUI_PORT), Handler)
     server.daemon_threads = True
-    print(f"splash-webui: page on http://127.0.0.1:{WEBUI_PORT} (server :{PORT})", flush=True)
+    where = f"{SERVER_HOST}:{PORT}" if REMOTE else f":{PORT}"
+    print(f"splash-webui: page on http://127.0.0.1:{WEBUI_PORT} "
+          f"(server {where}{', read-only mirror' if REMOTE else ''})", flush=True)
     try:
         server.serve_forever()
     except KeyboardInterrupt:
