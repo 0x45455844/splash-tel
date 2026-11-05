@@ -91,13 +91,13 @@ that started it — manage it with `splash-ctl`, not the terminal.
 | `ALLOWED_HOSTS` | — | space-separated extra Host names to accept (`--allowed-host`), e.g. the tailscale node name; not needed for IP clients |
 | `CTX` / `MAX_CONTEXT` | engine default | context limit, `128K` = 128·1024 tokens; `splash-up` restarts the server if the live limit differs |
 | `SPLASH_CMD` | auto: `splash`, else `splash-m1` | engine launcher override |
-| `DISABLE_ANE` | 1 | the M2 engine kept restarting itself without this |
+| `DISABLE_ANE` | 0 | ANE prefill on (measured faster on this M2 Max); set `1` to keep the FFN on the GPU if the engine ever restarts on its own |
 | `PREFILL_BOUND_MS` | 500 | prefill chunk bound; display-stall aborts halve it further (engine default 2000) |
 | `DECODE_SHARE` | 0 | alternate one GPU command each so the display never stalls during decode |
 | `MAX_MEMORY` | auto | e.g. `96G` |
 | `PREFILL_MODE` | engine default | `bounded` \| `full` |
 | `IDLE_RELEASE` | engine default | e.g. `30m` |
-| `KV_FORMAT` | engine default | `int8` \| `f16` |
+| `KV_FORMAT` | engine default | `int8` \| `bf16` |
 | `REASONING_EFFORT` | engine default | `none`…`max` |
 | `TEMPERATURE` / `TOP_P` / `TOP_K` / `MIN_P` / `PRESENCE_PENALTY` / `FREQUENCY_PENALTY` | 1.0 / 0.95 / engine defaults | sampling keys, written into pi's `models.json` by `splash-up` |
 | `THINKING` | medium | pi thinking level |
