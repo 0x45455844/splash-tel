@@ -1,0 +1,3 @@
+# Per-box model menu — hardware differs per box, so it is deliberately
+# local and never shared through git.
+models.list

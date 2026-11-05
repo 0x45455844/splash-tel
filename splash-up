@@ -7,10 +7,13 @@
 #
 # Keys (env vars; sampling keys are merged into models.json as
 # samplingParams and sent with every request):
-#   MODEL            HF repo id, default huihui-ai/Huihui-Qwen3.8-27B-abliterated-GGUF:UD-Q6_K_XL;
-#                    unset on an interactive tty -> pick (1 = abliterated,
-#                    2 = stock unsloth, 3 = Nail 35B-A3B, 4 = Qwopus Coder-Flash
-#                    Q6_K, or paste any owner/repo[:variant] id)
+#   MODEL            HF repo id; unset on an interactive tty -> pick from
+#                    this box's models.list (next to these scripts,
+#                    gitignored — the menu is per-box; see MODEL_LIST),
+#                    or paste any owner/repo[:variant] id.
+#                    No list / no tty -> unsloth/Qwen3.8-27B-GGUF:UD-Q6_K_XL
+#   MODEL_LIST       path to this box's menu file,
+#                    default <repo checkout>/models.list
 #   PORT             server port, default 8100
 #   CTX              server context limit, e.g. 128K (K = 1024 tokens);
 #                    MAX_CONTEXT is an alias. If the live server is running
@@ -44,33 +47,71 @@ set -u
 
 die() { echo "splash-up: $*" >&2; exit 1; }
 
-MODEL_DEFAULT="huihui-ai/Huihui-Qwen3.8-27B-abliterated-GGUF:UD-Q6_K_XL"
 MODEL_STOCK="unsloth/Qwen3.8-27B-GGUF:UD-Q6_K_XL"
-MODEL_NAIL="peculiar-ragdoll/Nail-Qwen3.6-35B-A3B-GGUF:UD-Q6_K_XL"
-MODEL_CQODER="Jackrong/Qwopus3.8-27B-Coder-Flash-GGUF:Q6_K"
 PORT="${PORT:-8100}"
 
-# No MODEL in the environment? Ask on an interactive tty; otherwise take the
-# default (abliterated) so non-tty/CI use stays deterministic.
+# Per-box model menu. Hardware differs per box, so the menu lives OUTSIDE
+# git: models.list next to the scripts in the repo checkout. One entry per
+# line, "owner/repo[:variant] | note"; blank lines and #-comments are
+# skipped; the FIRST entry is this box's default. MODEL_LIST overrides the
+# path. No list at all (fresh clone) -> stock Qwen3.8-27B, so first start
+# just pulls and runs.
+self=$0
+while [ -L "$self" ]; do
+    link=$(readlink "$self")
+    case "$link" in
+        /*) self="$link" ;;
+        *)  self=$(dirname -- "$self")/"$link" ;;
+    esac
+done
+repo_dir=$(CDPATH= cd -- "$(dirname -- "$self")" && pwd)
+MODEL_LIST="${MODEL_LIST:-$repo_dir/models.list}"
+
+list_entries() {
+    [ -f "$MODEL_LIST" ] && grep -vE '^[[:space:]]*(#|$)' "$MODEL_LIST"
+}
+
+# entry_id N -> trimmed id of the Nth entry (empty when out of range)
+entry_id() {
+    list_entries | sed -n "${1}p" | cut -d'|' -f1 \
+        | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//'
+}
+
+# No MODEL in the environment? Ask on an interactive tty; otherwise take
+# the box default (first list entry, else stock) so non-tty/CI use stays
+# deterministic.
 if [ -z "${MODEL:-}" ]; then
+    list_count=$(list_entries | wc -l | tr -d '[:space:]')
+    if [ "${list_count:-0}" -gt 0 ]; then
+        box_default=$(entry_id 1)
+    else
+        box_default="$MODEL_STOCK"
+    fi
     if [ -t 0 ]; then
         echo "splash-up: which model for port $PORT?"
-        echo "  1) $MODEL_DEFAULT   (uncensored / abliterated)"
-        echo "  2) $MODEL_STOCK     (stock Qwen3.8-27B)"
-        echo "  3) $MODEL_NAIL      (MoE 35B, fastest decode)"
-        echo "  4) $MODEL_CQODER   (coding / agentic Flash, 6-bit)"
+        if [ "${list_count:-0}" -gt 0 ]; then
+            list_entries | awk -F'|' '{
+                id=$1; note=$2
+                gsub(/^[ \t]+|[ \t]+$/, "", id); gsub(/^[ \t]+|[ \t]+$/, "", note)
+                printf "  %d) %-58s %s\n", NR, id, note
+            }'
+        else
+            echo "  (no $MODEL_LIST yet — stock default.)"
+            echo "   Add 'owner/repo[:variant] | note' lines there to build this box's menu.)"
+        fi
         printf 'splash-up: choice [1], or paste an owner/repo[:variant] id: '
         read -r pick || pick=""
         case "$pick" in
-            ''|1) MODEL="$MODEL_DEFAULT" ;;
-            2)    MODEL="$MODEL_STOCK" ;;
-            3)    MODEL="$MODEL_NAIL" ;;
-            4)    MODEL="$MODEL_CQODER" ;;
-            */*)  MODEL="$pick" ;;
-            *)    die "no such choice: '$pick' (1, 2, 3, 4, or an owner/repo[:variant] id)" ;;
+            '')       MODEL="$box_default" ;;
+            *[!0-9]*) case "$pick" in
+                          */*) MODEL="$pick" ;;
+                          *)   die "no such choice: '$pick' (a number, or an owner/repo[:variant] id)" ;;
+                      esac ;;
+            *)        MODEL=$(entry_id "$pick")
+                      [ -n "$MODEL" ] || die "no such choice: '$pick' (list has ${list_count:-0} entries; or paste an owner/repo[:variant] id)" ;;
         esac
     else
-        MODEL="$MODEL_DEFAULT"
+        MODEL="$box_default"
     fi
 fi
 # splash-ctl reads MODEL from the environment (its own default otherwise); a
