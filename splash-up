@@ -9,8 +9,8 @@
 # samplingParams and sent with every request):
 #   MODEL            HF repo id, default huihui-ai/Huihui-Qwen3.8-27B-abliterated-GGUF:UD-Q6_K_XL;
 #                    unset on an interactive tty -> pick (1 = abliterated,
-#                    2 = stock unsloth, 3 = Nail 35B-A3B, or paste any
-#                    owner/repo[:variant] id)
+#                    2 = stock unsloth, 3 = Nail 35B-A3B, 4 = Qwopus Coder-Flash
+#                    Q6_K, or paste any owner/repo[:variant] id)
 #   PORT             server port, default 8100
 #   CTX              server context limit, e.g. 128K (K = 1024 tokens);
 #                    MAX_CONTEXT is an alias. If the live server is running
@@ -47,6 +47,7 @@ die() { echo "splash-up: $*" >&2; exit 1; }
 MODEL_DEFAULT="huihui-ai/Huihui-Qwen3.8-27B-abliterated-GGUF:UD-Q6_K_XL"
 MODEL_STOCK="unsloth/Qwen3.8-27B-GGUF:UD-Q6_K_XL"
 MODEL_NAIL="peculiar-ragdoll/Nail-Qwen3.6-35B-A3B-GGUF:UD-Q6_K_XL"
+MODEL_CQODER="Jackrong/Qwopus3.8-27B-Coder-Flash-GGUF:Q6_K"
 PORT="${PORT:-8100}"
 
 # No MODEL in the environment? Ask on an interactive tty; otherwise take the
@@ -57,14 +58,16 @@ if [ -z "${MODEL:-}" ]; then
         echo "  1) $MODEL_DEFAULT   (uncensored / abliterated)"
         echo "  2) $MODEL_STOCK     (stock Qwen3.8-27B)"
         echo "  3) $MODEL_NAIL      (MoE 35B, fastest decode)"
+        echo "  4) $MODEL_CQODER   (coding / agentic Flash, 6-bit)"
         printf 'splash-up: choice [1], or paste an owner/repo[:variant] id: '
         read -r pick || pick=""
         case "$pick" in
             ''|1) MODEL="$MODEL_DEFAULT" ;;
             2)    MODEL="$MODEL_STOCK" ;;
             3)    MODEL="$MODEL_NAIL" ;;
+            4)    MODEL="$MODEL_CQODER" ;;
             */*)  MODEL="$pick" ;;
-            *)    die "no such choice: '$pick' (1, 2, 3, or an owner/repo[:variant] id)" ;;
+            *)    die "no such choice: '$pick' (1, 2, 3, 4, or an owner/repo[:variant] id)" ;;
         esac
     else
         MODEL="$MODEL_DEFAULT"
