@@ -86,6 +86,12 @@ tty, the fallback is `unsloth/Qwen3.8-27B-GGUF:UD-Q6_K_XL` (stock) — first
 start just pulls and runs. At the prompt you can also paste any
 `owner/repo[:variant]` HF id.
 
+`splash-ctl` with no `MODEL` in the environment resolves it the same way:
+the model this port last served (the engine's runtime lock records it at
+start and it survives stop), else the first entry of `models.list`, else a
+hardcoded fallback — so a plain `splash-ctl restart` comes back on the model
+that was running, not on a new default.
+
 The first `up` downloads the model + DFlash 2 draft and can take a while;
 `splash-ctl up` waits up to 15 minutes. The server outlives the terminal
 that started it — manage it with `splash-ctl`, not the terminal.
@@ -94,7 +100,7 @@ that started it — manage it with `splash-ctl`, not the terminal.
 
 | Var | Default here | Meaning |
 | --- | --- | --- |
-| `MODEL` | box default = first `models.list` entry; else stock `Qwen3.8-27B:UD-Q6_K_XL` | HF repo id `owner/repo[:variant]`; on a tty the picker lists this box's local `models.list` |
+| `MODEL` | `splash-up`: first `models.list` entry, else stock · `splash-ctl`: this port's last served model, else first entry, else fallback | HF repo id `owner/repo[:variant]`; on a tty the `splash-up` picker lists this box's local `models.list` |
 | `MODEL_LIST` | `<repo checkout>/models.list` | per-box model menu file (gitignored; format above) |
 | `PORT` | 8100 | server port |
 | `HOST` | 0.0.0.0 | bind address; `127.0.0.1` keeps the server local-only |

@@ -4,7 +4,7 @@
 #   splash-ctl up      [PORT]   start the server if not ready, wait until
 #                               /ready answers, and exit; tuning env vars below
 #                               (server always runs with its per-port API key)
-#   splash-ctl status  [PORT]   default; readiness, pid, uptime, log path
+#   splash-ctl status  [PORT]   default; model, readiness, pid, uptime, log path
 #   splash-ctl stop    [PORT]   graceful stop: SIGINT (splash's Ctrl+C),
 #                               escalate to TERM, then KILL; frees the port
 #   splash-ctl restart [PORT]   stop (if running), then up
@@ -23,8 +23,10 @@
 # PORT defaults to $SPLASH_PORT, then 8100 — same as splash-up and splash-tel.
 #
 # Serve tuning (env vars, all optional; unset = splash default unless noted):
-#   MODEL            HF repo id, default huihui-ai/Huihui-Qwen3.8-27B-abliterated-GGUF:UD-Q6_K_XL
-#                    (stock: unsloth/Qwen3.8-27B-GGUF:UD-Q6_K_XL)
+#   MODEL            HF repo id; unset -> the model this port last served
+#                    (the engine's runtime lock), else the first entry of
+#                    models.list next to the script (this box's default),
+#                    else huihui-ai/Huihui-Qwen3.8-27B-abliterated-GGUF:UD-Q6_K_XL
 #   SPLASH_CMD       launcher command, auto-detected: splash (native, M3+),
 #                    else splash-m1 (M2); set to override either
 #   HOST             bind address, default 0.0.0.0 (all interfaces; every
@@ -59,13 +61,27 @@
 
 set -u
 
-SPLASH_CTL_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+# Resolve symlinks so models.list is found next to the REAL script, not next
+# to whatever link it was invoked through (e.g. ~/.local/bin/splash-ctl).
+self=$0
+while [ -L "$self" ]; do
+    link=$(readlink "$self")
+    case "$link" in
+        /*) self="$link" ;;
+        *)  self=$(dirname -- "$self")/"$link" ;;
+    esac
+done
+SPLASH_CTL_DIR=$(CDPATH= cd -- "$(dirname -- "$self")" && pwd)
 PORT="${SPLASH_PORT:-8100}"
 LOG_DIR="$HOME/Library/Logs/splash"
 
 HOST="${HOST:-0.0.0.0}"
 ALLOWED_HOSTS="${ALLOWED_HOSTS:-}"
-MODEL="${MODEL:-huihui-ai/Huihui-Qwen3.8-27B-abliterated-GGUF:UD-Q6_K_XL}"
+# Empty MODEL = "whatever this port should run"; resolved in do_up via
+# resolve_model (last served model -> first models.list entry -> fallback).
+MODEL="${MODEL:-}"
+MODEL_FALLBACK="huihui-ai/Huihui-Qwen3.8-27B-abliterated-GGUF:UD-Q6_K_XL"
+MODEL_LIST="$SPLASH_CTL_DIR/models.list"
 DISABLE_ANE="${DISABLE_ANE:-0}"
 PREFILL_BOUND_MS="${PREFILL_BOUND_MS:-500}"
 DECODE_SHARE="${DECODE_SHARE:-0}"
@@ -77,7 +93,7 @@ KV_FORMAT="${KV_FORMAT:-}"
 REASONING_EFFORT="${REASONING_EFFORT:-}"
 
 usage() {
-    sed -n '2,47p' "$0" | sed 's/^# \{0,1\}//'
+    sed -n '2,49p' "$0" | sed 's/^# \{0,1\}//'
     exit 1
 }
 
@@ -116,6 +132,34 @@ api_key_for() {
         openssl rand -hex 16 >"$key_file"
     fi
     cat "$key_file"
+}
+
+# The model this port last served: the engine launcher writes
+# ~/Library/Application Support/Splash/runtime/serve-<port>.lock at start,
+# and the file survives a clean stop — so a restart without MODEL comes back
+# on the same model instead of this script's own default.
+last_served_model() {
+    sed -n 's/.*"model": "\([^"]*\)".*/\1/p' \
+        "$HOME/Library/Application Support/Splash/runtime/serve-$1.lock" 2>/dev/null
+}
+
+# This box's default model: first entry of models.list (same format as
+# splash-up's: "owner/repo[:variant] | note", blank and # lines skipped).
+models_list_default() {
+    [ -f "$MODEL_LIST" ] || return 0
+    grep -vE '^[[:space:]]*(#|$)' "$MODEL_LIST" 2>/dev/null | head -n 1 \
+        | cut -d'|' -f1 | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//'
+}
+
+# Explicit MODEL wins; else what this port last served; else the box default
+# (first models.list entry); else the last-resort fallback.
+resolve_model() {
+    [ -n "${MODEL:-}" ] && { printf '%s\n' "$MODEL"; return 0; }
+    m=$(last_served_model "$1")
+    [ -n "$m" ] && { printf '%s\n' "$m"; return 0; }
+    m=$(models_list_default)
+    [ -n "$m" ] && { printf '%s\n' "$m"; return 0; }
+    printf '%s\n' "$MODEL_FALLBACK"
 }
 
 listener_pid_on() {
@@ -180,8 +224,10 @@ engine_supports() {
 
 do_up() {
     engine=$(resolve_engine start) || return 1
+    MODEL=$(resolve_model "$PORT")
     if ready; then
-        echo "server already ready on :$PORT"
+        m=$(last_served_model "$PORT")
+        echo "server already ready on :$PORT${m:+ (model $m)}"
         launch_webui
         return 0
     fi
@@ -274,7 +320,9 @@ do_status() {
         return 0
     }
     if ready; then state="READY"; else state="loading / not ready yet"; fi
+    model=$(last_served_model "$PORT")
     echo "port   :$PORT  $state"
+    [ -n "$model" ] && echo "model  $model"
     echo "pid    $pid"
     echo "since  $(ps -o lstart= -p "$pid" 2>/dev/null | sed 's/ *$//')"
     echo "mem    $(( $(ps -o rss= -p "$pid" 2>/dev/null | tr -d ' ') / 1024 )) MB rss"
