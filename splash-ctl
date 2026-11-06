@@ -12,6 +12,10 @@
 #   splash-ctl key     [PORT]   print the server API key (generates it if
 #                               missing); stored at
 #                               ~/Library/Application Support/Splash/api-keys/
+#   splash-ctl key --show [PORT]  print the key WITHOUT generating it: exits 1
+#                               when nothing is configured. This is the form a
+#                               client resolves its secret through (pi's
+#                               models.json apiKey: "!splash-ctl key --show …")
 #   splash-ctl webui   [PORT]   webui status: listening? pid? server state?
 #   splash-ctl webui stop [PORT]  stop the webui (the page dies; the next
 #                               up relaunches it)
@@ -84,8 +88,9 @@ case "$cmd" in
     -h|--help|help) usage ;;
 esac
 
-if [ "$cmd" != webui ]; then
-    # webui takes a subcommand plus an optional PORT, so it parses its own args
+if [ "$cmd" != webui ] && [ "$cmd" != key ]; then
+    # webui takes a subcommand plus an optional PORT, and key takes an optional
+    # --show before the PORT, so both parse their own args
     [ $# -le 1 ] || { echo "splash-ctl: $cmd takes at most a PORT" >&2; exit 1; }
     [ $# -eq 1 ] && PORT=$1
 fi
@@ -333,7 +338,30 @@ do_logs() {
 }
 
 do_key() {
-    [ $# -le 1 ] || { echo "splash-ctl: key takes at most a PORT" >&2; exit 1; }
+    # Two jobs, deliberately split. `key` generates, because `up` needs a key to
+    # exist before it can hand the server one. `key --show` never writes: a
+    # client that resolves its secret on every launch (pi runs the apiKey
+    # command each time it authenticates) would otherwise MINT a key the server
+    # was never given, and every request would 401 with what looks like a wrong
+    # password instead of an honest "nothing configured here".
+    case "${1:-}" in
+        --show)
+            [ $# -le 2 ] || { echo "splash-ctl: key --show takes at most a PORT" >&2; exit 1; }
+            [ $# -eq 2 ] && PORT=$2
+            if [ -n "${SPLASH_API_KEY:-}" ]; then
+                printf '%s\n' "$SPLASH_API_KEY"
+                return 0
+            fi
+            file="$KEY_DIR/$PORT"
+            if [ ! -s "$file" ]; then
+                echo "splash-ctl: no key configured for :$PORT ($file); start the server with splash-ctl up" >&2
+                exit 1
+            fi
+            cat "$file"
+            return 0
+            ;;
+    esac
+    [ $# -le 1 ] || { echo "splash-ctl: key takes at most a PORT (or --show [PORT])" >&2; exit 1; }
     [ $# -eq 1 ] && PORT=$1
     api_key_for
 }
@@ -428,7 +456,9 @@ case "$cmd" in
     stop) do_stop ;;
     restart) do_stop; do_up ;;
     logs) do_logs ;;
-    key) do_key ;;
+    # key parses its own args (it is exempt from the PORT guard above), so it
+    # needs them passed: `key 8123` and `key --show 8123`.
+    key) do_key "$@" ;;
     webui) do_webui "$@" ;;
     *) echo "splash-ctl: unknown command: $cmd (try: splash-ctl help)" >&2; exit 1 ;;
 esac

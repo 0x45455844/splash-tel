@@ -2,11 +2,10 @@
 # splash-up — everyday launcher for Splash + pi.
 #
 # One command: make sure the Splash server is up on $PORT (delegated to
-# splash-ctl up), write the sampling keys + API key into pi's models.json
-# for the Splash provider, then exec pi wired to it.
+# splash-ctl up), create the pi models.json entry for this box if none exists,
+# then exec pi wired to it.
 #
-# Keys (env vars; sampling keys are merged into models.json as
-# samplingParams and sent with every request):
+# Keys (env vars):
 #   MODEL            HF repo id; unset on an interactive tty -> pick from
 #                    this box's models.list (next to these scripts,
 #                    gitignored — the menu is per-box; see MODEL_LIST),
@@ -18,12 +17,17 @@
 #   CTX              server context limit, e.g. 128K (K = 1024 tokens);
 #                    MAX_CONTEXT is an alias. If the live server is running
 #                    at a different limit, splash-up restarts it.
-#   TEMPERATURE      default 1.0
-#   TOP_P            default 0.95
-#   TOP_K            default (unset -> engine default)
-#   MIN_P            default (unset)
-#   PRESENCE_PENALTY default (unset)
-#   FREQUENCY_PENALTY default (unset)
+#   TEMPERATURE / TOP_P / TOP_K / MIN_P / PRESENCE_PENALTY / FREQUENCY_PENALTY
+#                    are GONE. The server has no sampling dial (`splash serve`
+#                    takes no temperature/top_p/top_k), and pi sends sampling in
+#                    the request body, so those knobs belong in models.json as
+#                    `samplingParams` / `samplingParamsByThinkingLevel` — per
+#                    session, hand-authored, not reset by whoever last launched a
+#                    server. They were only ever read by the writer below, which
+#                    stopped writing them on 6 Nov; the scout extension is the
+#                    only runtime writer of the Splash provider, and it COPIES
+#                    those fields from the declaration rather than overwriting
+#                    the model list.
 #   THINKING         pi thinking level: off|minimal|low|medium|high|xhigh|max
 #                    default medium
 #
@@ -32,14 +36,20 @@
 # too.
 #   PI_PROVIDER_NAME provider entry in models.json, default Splash
 #
-# API key: the server always runs with its per-port key (splash-ctl key,
-# stored under ~/Library/Application Support/Splash/api-keys/); splash-up
-# writes that key into models.json so pi/scout authenticate against it.
+# API key: the server always runs with its per-port key, stored under
+# ~/Library/Application Support/Splash/api-keys/<port>. That file is the store;
+# models.json holds a REFERENCE to it — `!$HOME/.local/bin/splash-ctl key --show
+# <port>`, resolved by pi on every request — so there is one secret and no copy
+# that can go stale. `key --show` never generates: a client that resolves its
+# secret on every launch must not mint a key the server was never handed.
+# splash-up writes that reference only when it CREATES an entry; an entry that
+# already exists is left exactly as it is, including its apiKey and sampling.
 #
 # Extra arguments are passed to pi:  splash-up --continue
 #
 # NOTE: `splash pi` (the launcher's own client) rewrites the Splash provider
-# entry in models.json on every launch and would drop these samplingParams.
+# entry in models.json on every launch and drops samplingParams with it. Use
+# splash-up, or accept that your declared sampling is gone afterwards.
 # The server outlives this script and terminal; manage it with splash-ctl
 # (status / stop / restart / logs).
 
@@ -117,12 +127,7 @@ fi
 # splash-ctl reads MODEL from the environment (its own default otherwise); a
 # picked-but-unexported MODEL would silently come back as splash-ctl's default.
 export MODEL
-TEMPERATURE="${TEMPERATURE:-1.0}"
-TOP_P="${TOP_P:-0.95}"
-TOP_K="${TOP_K:-}"
-MIN_P="${MIN_P:-}"
-PRESENCE_PENALTY="${PRESENCE_PENALTY:-}"
-FREQUENCY_PENALTY="${FREQUENCY_PENALTY:-}"
+# THINKING is a pi flag (line ~263), not a sampling knob; it stays.
 THINKING="${THINKING:-medium}"
 
 # Context limit: CTX=128K is the everyday spelling, MAX_CONTEXT (splash-ctl's
@@ -147,26 +152,39 @@ PI_PROVIDER_NAME="${PI_PROVIDER_NAME:-Splash}"
 SPLASH_CTL_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 MODELS_JSON="${PI_CODING_AGENT_DIR:-$HOME/.pi/agent}/models.json"
 
-# Per-port server API key (splash-ctl generates it if missing).
-SPLASH_KEY=$("$SPLASH_CTL_DIR/splash-ctl" key "$PORT") || die "failed to read splash api key"
+# Make sure a per-port server key EXISTS on this box. This is the minting form;
+# it runs here, before the writer, because the reference written below resolves
+# through `key --show`, which deliberately never generates anything.
+"$SPLASH_CTL_DIR/splash-ctl" key "$PORT" >/dev/null || die "failed to read splash api key"
+KEY_REFERENCE="!$SPLASH_CTL_DIR/splash-ctl key --show $PORT"
 
-# --- 1. Write sampling keys into the Splash provider of models.json -------
-python3 - "$MODELS_JSON" "$MODEL" "$PORT" "$SPLASH_KEY" "$TEMPERATURE" "$TOP_P" "$TOP_K" \
-    "$MIN_P" "$PRESENCE_PENALTY" "$FREQUENCY_PENALTY" <<'PYEOF' || die "failed to update models.json"
+# --- 1. Create the pi models.json entry for this box, if none exists -------
+#
+# BOOTSTRAP ONLY. The scout extension owns the Splash provider at runtime, and
+# this script used to fight it for the file: it copied the literal key in (a
+# second place for one secret to go stale) and merged samplingParams on every
+# launch, resetting hand-authored sampling to whatever the environment happened
+# to hold. Both are gone as of 6 Nov, and the six sampling env vars with them —
+# the server has no sampling dial (`splash serve` takes no temperature/top_p/
+# top_k), so those knobs were policy this script had no business inventing.
+# What stays is the floor: an entry that lets pi start on a box whose engine is
+# not up yet, because pi's defaultProvider is Splash and a provider that does not
+# exist is a startup error rather than a fallback. An entry that already exists
+# is not touched: not its key, not its sampling, not its models.
+python3 - "$MODELS_JSON" "$MODEL" "$PORT" "$KEY_REFERENCE" "$PI_PROVIDER_NAME" <<'PYEOF' || die "failed to update models.json"
 import fcntl, json, os, stat, sys, tempfile
 from contextlib import suppress
 from pathlib import Path
+from urllib.parse import urlparse
+
+
+def is_local(url):
+    """Is this endpoint on THIS machine? A port number says nothing about which
+    machine — see the caller."""
+    return (urlparse(str(url)).hostname or "").lower() in ("localhost", "127.0.0.1", "0.0.0.0", "::1")
 
 path = Path(sys.argv[1]).expanduser().resolve()
-model_id, port, api_key, temperature, top_p, top_k, min_p, presence, frequency = sys.argv[2:11]
-
-sampling = {}
-for key, raw in (("temperature", temperature), ("top_p", top_p), ("top_k", top_k),
-                 ("min_p", min_p), ("presence_penalty", presence),
-                 ("frequency_penalty", frequency)):
-    if raw:
-        number = float(raw)
-        sampling[key] = int(number) if key == "top_k" else number
+model_id, port, key_reference, provider_name = sys.argv[2:6]
 
 path.parent.mkdir(parents=True, exist_ok=True)
 lock_fd = os.open(path.parent, os.O_RDONLY)
@@ -174,52 +192,57 @@ try:
     fcntl.flock(lock_fd, fcntl.LOCK_EX)
     config = json.loads(path.read_text()) if path.exists() else {}
     providers = config.setdefault("providers", {})
-    provider = next(
-        (p for p in providers.values()
-         if p.get("baseUrl", "").rstrip("/").endswith(f":{port}/v1")
-         or p.get("baseUrl", "").rstrip("/").endswith(f":{port}")),
-        None,
-    )
+    provider = providers.get(provider_name)
     if provider is None:
-        provider = {
+        # One entry per port: reuse whatever already serves THIS one instead of
+        # starting a second provider pointed at the same engine. The host has to
+        # be loopback, and that is not a detail: this box declares a remote
+        # engine on the same port number as its local one
+        # (`http://100.90.65.49:8100/v1`), so a suffix match on `:8100` would
+        # happily append a local model id into that remote provider's catalogue,
+        # and a delegate to it would 404 on another Mac. Same rule the key store
+        # follows (agent/lib/engine-secret.ts, localPort).
+        provider = next((p for p in providers.values()
+                         if is_local(p.get("baseUrl", ""))
+                         and (str(p.get("baseUrl", "")).rstrip("/").endswith(f":{port}/v1")
+                              or str(p.get("baseUrl", "")).rstrip("/").endswith(f":{port}"))), None)
+    created = []
+    if provider is None:
+        providers[provider_name] = provider = {
             "baseUrl": f"http://127.0.0.1:{port}/v1",
             "api": "openai-completions",
-            "apiKey": api_key,
+            "apiKey": key_reference,
             "models": [],
         }
-        providers[f"Splash:{port}"] = provider
+        created.append(f"provider {provider_name}")
+    models = provider.setdefault("models", [])
+    if not any(m.get("id") == model_id for m in models):
+        # A floor entry so `pi --model $MODEL` resolves before the scout probes;
+        # live registration replaces this list with what the engine serves.
+        models.append({"id": model_id, "reasoning": True, "input": ["text", "image"]})
+        created.append(f"model {model_id}")
+    if not created:
+        print(f"models.json: untouched (:{port} already declared)")
     else:
-        provider["apiKey"] = api_key
-    model = next((m for m in provider["models"] if m.get("id") == model_id), None)
-    if model is None:
-        model = {"id": model_id, "reasoning": True, "input": ["text", "image"]}
-        provider["models"].append(model)
-    existing = dict(model.get("samplingParams") or {})
-    existing.update(sampling)
-    if existing:
-        model["samplingParams"] = existing
-    else:
-        model.pop("samplingParams", None)
-    # Build the new file first and validate it; only then swap, so a
-    # failure can never leave the original without its replacement.
-    fd, tmp = tempfile.mkstemp(dir=path.parent)
-    try:
-        with os.fdopen(fd, "w") as out:
-            json.dump(config, out, indent=2)
-            out.write("\n")
-        os.chmod(tmp, stat.S_IMODE(path.stat().st_mode) if path.exists() else 0o600)
-        json.loads(Path(tmp).read_text())
-        backup = path.with_suffix(path.suffix + ".bak")
-        if path.exists() and not backup.exists():
-            os.replace(path, backup)
-        os.replace(tmp, path)
-    finally:
-        with suppress(FileNotFoundError):
-            os.unlink(tmp)
+        # Build the new file first and validate it; only then swap, so a
+        # failure can never leave the original without its replacement.
+        fd, tmp = tempfile.mkstemp(dir=path.parent)
+        try:
+            with os.fdopen(fd, "w") as out:
+                json.dump(config, out, indent=2)
+                out.write("\n")
+            os.chmod(tmp, stat.S_IMODE(path.stat().st_mode) if path.exists() else 0o600)
+            json.loads(Path(tmp).read_text())
+            backup = path.with_suffix(path.suffix + ".bak")
+            if path.exists() and not backup.exists():
+                os.replace(path, backup)
+            os.replace(tmp, path)
+        finally:
+            with suppress(FileNotFoundError):
+                os.unlink(tmp)
+        print(f"models.json: created {', '.join(created)} for :{port}")
 finally:
     os.close(lock_fd)
-print(f"samplingParams -> {path} (provider for :{port}): "
-      f"{json.dumps(sampling) if sampling else '(none set)'}")
 PYEOF
 
 # --- 2. Make sure the server is ready on $PORT -----------------------------
@@ -242,7 +265,13 @@ fi
 # If a context limit was asked for but the live server runs at another one,
 # the up call would have no-op'd; restart so the limit actually takes effect.
 live_ctx() {
-    curl -sf -m 5 -H "Authorization: Bearer $SPLASH_KEY" \
+    # The key is resolved here, not carried in a variable. The writer no longer
+    # copies the secret out of the server's store, and this runs AFTER the server
+    # is up: a launch that asked for a context limit must not die on an unbound
+    # variable under `set -u` (exit 127, pi never execs) because the variable it
+    # used to read was deleted with the writer. `key --show` is the non-minting
+    # form and exists for exactly this kind of reader.
+    curl -sf -m 5 -H "Authorization: Bearer $("$SPLASH_CTL_DIR/splash-ctl" key --show "$PORT" 2>/dev/null)" \
         "http://127.0.0.1:$PORT/status" 2>/dev/null \
         | python3 -c 'import json,sys; print(json.load(sys.stdin).get("maximum_context_tokens", ""))' 2>/dev/null
 }
