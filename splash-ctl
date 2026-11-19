@@ -38,10 +38,13 @@
 #                    models.local next to the script (gitignored, like
 #                    models.list). One entry per line:
 #                    owner/repo[:variant] -> /abs/dir   (blank and '#' lines
-#                    skipped, '~' at the start of the path expanded, any line
-#                    without '->' reported and ignored). A mapped id whose
-#                    directory exists is served from disk; if the directory is
-#                    gone, up says so and pulls from the Hub.
+#                    skipped, '~' at the start of the path expanded). Anything
+#                    that fails to map — a line without '->', an empty
+#                    directory, an entry for the same repo but another variant
+#                    — is reported, because the alternative silence is a
+#                    full-model download. A mapped id whose directory exists
+#                    is served from disk; if the directory is gone, up says so
+#                    and pulls from the Hub.
 #   SPLASH_CMD       launcher command, auto-detected: splash (native, M3+),
 #                    else splash-m1 (M2); set to override either
 #   HOST             bind address, default 0.0.0.0 (all interfaces; every
@@ -189,6 +192,8 @@ resolve_model() {
 model_dir_mapped() {
     [ -f "$MODEL_LOCAL" ] || return 0
     awk -v want="$1" -v file="$MODEL_LOCAL" '
+        function repo(s) { c = index(s, ":"); return c ? substr(s, 1, c - 1) : s }
+        BEGIN { want_repo = repo(want) }
         /^[ \t]*(#|$)/ { next }
         {
             i = index($0, "->")
@@ -203,7 +208,24 @@ model_dir_mapped() {
             dir = substr($0, i + 2)
             gsub(/^[ \t]+|[ \t]+$/, "", id)
             gsub(/^[ \t]+|[ \t]+$/, "", dir)
-            if (id == want && dir != "") { print dir; exit }
+            if (id == want) {
+                # Same silence, same price: an entry with nothing on its right
+                # maps nowhere, and what it just allowed is the big download.
+                if (dir == "")
+                    printf "note: %s line %d maps %s to an empty directory; using the Hub\n", file, NR, want > "/dev/stderr"
+                else print dir
+                found = 1
+                exit
+            }
+            # Right repo, wrong variant: the directory holds some other
+            # quantization, so THIS pick has no local copy and would be pulled
+            # in full. Serving that other directory anyway would report one
+            # model and run another, so it stays a note, not a match.
+            if (near == "" && dir != "" && repo(id) == want_repo) near = id " -> " dir
+        }
+        END {
+            if (!found && near != "")
+                printf "note: %s maps %s, not %s — no local copy of this variant; using the Hub\n", file, near, want > "/dev/stderr"
         }
     ' "$MODEL_LOCAL"
 }
@@ -297,13 +319,16 @@ engine_supports() {
 do_up() {
     engine=$(resolve_engine start) || return 1
     MODEL=$(resolve_model "$PORT")
-    model_dir=$(resolve_model_dir "$MODEL") || return 1
     if ready; then
         m=$(last_served_model "$PORT")
         echo "server already ready on :$PORT${m:+ (model $m)}"
         launch_webui
         return 0
     fi
+    # Only on the start path: where the weights come from matters when a server
+    # is being launched, and a stale MODEL_DIR must not turn a no-op `up` on a
+    # ready server into an error.
+    model_dir=$(resolve_model_dir "$MODEL") || return 1
     if [ -n "$model_dir" ] && ! engine_supports --model-dir; then
         echo "splash-ctl: $engine has no --model-dir, so '$MODEL' cannot be served from '$model_dir'. Starting it anyway would pull the whole model from the Hub; unset MODEL_DIR / MODEL_LOCAL to do that on purpose." >&2
         return 1
