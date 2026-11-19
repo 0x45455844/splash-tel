@@ -37,10 +37,11 @@
 #                    needed when clients connect by IP
 #   DISABLE_ANE      default 0 (ANE prefill is faster here); 1 keeps the FFN
 #                    on the GPU (use it if the engine restarts on its own)
-#   PREFILL_BOUND_MS default 500 (the floor; display-stall aborts keep
-#                     halving it anyway; 2000 is splash's own default)
-#   DECODE_SHARE     default 0 (alternate one GPU command each, so the
-#                     display always gets time between decode steps)
+#   PREFILL_BOUND_MS unset = engine default (splash's own 2000); only splash-m1
+#                     has this flag, native splash has none
+#   DECODE_SHARE     unset = engine default (0.5); 0 alternates one GPU command
+#                     each. Was pinned to 0 for 1.5.0 display stalls: 1.7.0
+#                     rewrote decode/prefill interleaving, so measure first.
 #   MAX_MEMORY       e.g. 48G
 #   MAX_CONTEXT      e.g. 128K
 #   PREFILL_MODE     e.g. bounded|full
@@ -83,8 +84,8 @@ MODEL="${MODEL:-}"
 MODEL_FALLBACK="huihui-ai/Huihui-Qwen3.8-27B-abliterated-GGUF:UD-Q6_K_XL"
 MODEL_LIST="$SPLASH_CTL_DIR/models.list"
 DISABLE_ANE="${DISABLE_ANE:-0}"
-PREFILL_BOUND_MS="${PREFILL_BOUND_MS:-500}"
-DECODE_SHARE="${DECODE_SHARE:-0}"
+PREFILL_BOUND_MS="${PREFILL_BOUND_MS:-}"
+DECODE_SHARE="${DECODE_SHARE:-}"
 MAX_MEMORY="${MAX_MEMORY:-}"
 MAX_CONTEXT="${MAX_CONTEXT:-}"
 PREFILL_MODE="${PREFILL_MODE:-}"
@@ -93,7 +94,7 @@ KV_FORMAT="${KV_FORMAT:-}"
 REASONING_EFFORT="${REASONING_EFFORT:-}"
 
 usage() {
-    sed -n '2,49p' "$0" | sed 's/^# \{0,1\}//'
+    sed -n '2,50p' "$0" | sed 's/^# \{0,1\}//'
     exit 1
 }
 

@@ -1,3 +1,7 @@
+<!-- budget: ≤ 400 lines / 12 KB — read whole by whoever adopts or debugs a box: it is the
+     whole outward interface of the scripts beside it. At 219 / 11.6 KB → ok, thin: the next
+     ruling here is an eviction, not an addition. Check: ~/.pi/scripts/doc-budget -->
+
 # splash-tel
 
 The Splash + pi toolchain for Apple silicon Macs: a local
@@ -108,8 +112,8 @@ that started it — manage it with `splash-ctl`, not the terminal.
 | `CTX` / `MAX_CONTEXT` | engine default | context limit, `128K` = 128·1024 tokens; `splash-up` restarts the server if the live limit differs |
 | `SPLASH_CMD` | auto: `splash`, else `splash-m1` | engine launcher override |
 | `DISABLE_ANE` | 0 | ANE prefill on (measured faster on this M2 Max); set `1` to keep the FFN on the GPU if the engine ever restarts on its own |
-| `PREFILL_BOUND_MS` | 500 | prefill chunk bound; display-stall aborts halve it further (engine default 2000) |
-| `DECODE_SHARE` | 0 | alternate one GPU command each so the display never stalls during decode |
+| `PREFILL_BOUND_MS` | engine default (2000) | prefill chunk bound; the flag exists only on `splash-m1`, native splash has none |
+| `DECODE_SHARE` | engine default (0.5) | decode time owed per unit of prefill time; `0` alternates one GPU command each (pinned for 1.5.0 display stalls — re-measure before pinning again) |
 | `MAX_MEMORY` | auto | e.g. `96G` |
 | `PREFILL_MODE` | engine default | `bounded` \| `full` |
 | `IDLE_RELEASE` | engine default | e.g. `30m` |
