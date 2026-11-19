@@ -4,6 +4,9 @@
 #   splash-ctl up      [PORT]   start the server if not ready, wait until
 #                               /ready answers, and exit; tuning env vars below
 #                               (server always runs with its per-port API key)
+#   splash-ctl model   [PORT]   print the model id `up` would start and the
+#                               local directory behind it (models.local), or
+#                               Hub — resolves without touching an engine
 #   splash-ctl status  [PORT]   default; model, readiness, pid, uptime, log path
 #   splash-ctl stop    [PORT]   graceful stop: SIGINT (splash's Ctrl+C),
 #                               escalate to TERM, then KILL; frees the port
@@ -27,6 +30,18 @@
 #                    (the engine's runtime lock), else the first entry of
 #                    models.list next to the script (this box's default),
 #                    else huihui-ai/Huihui-Qwen3.8-27B-abliterated-GGUF:UD-Q6_K_XL
+#   MODEL_DIR        absolute directory of local weights to serve instead of
+#                    the Hub copy (splash serve --model-dir). Overrides the
+#                    models.local mapping; a path that is not a directory is
+#                    an error, never a silent fallback to a Hub pull.
+#   MODEL_LOCAL      path to the per-box id -> directory map, default
+#                    models.local next to the script (gitignored, like
+#                    models.list). One entry per line:
+#                    owner/repo[:variant] -> /abs/dir   (blank and '#' lines
+#                    skipped, '~' at the start of the path expanded, any line
+#                    without '->' reported and ignored). A mapped id whose
+#                    directory exists is served from disk; if the directory is
+#                    gone, up says so and pulls from the Hub.
 #   SPLASH_CMD       launcher command, auto-detected: splash (native, M3+),
 #                    else splash-m1 (M2); set to override either
 #   HOST             bind address, default 0.0.0.0 (all interfaces; every
@@ -83,6 +98,8 @@ ALLOWED_HOSTS="${ALLOWED_HOSTS:-}"
 MODEL="${MODEL:-}"
 MODEL_FALLBACK="huihui-ai/Huihui-Qwen3.8-27B-abliterated-GGUF:UD-Q6_K_XL"
 MODEL_LIST="$SPLASH_CTL_DIR/models.list"
+MODEL_LOCAL="${MODEL_LOCAL:-$SPLASH_CTL_DIR/models.local}"
+MODEL_DIR="${MODEL_DIR:-}"
 DISABLE_ANE="${DISABLE_ANE:-0}"
 PREFILL_BOUND_MS="${PREFILL_BOUND_MS:-}"
 DECODE_SHARE="${DECODE_SHARE:-}"
@@ -94,7 +111,9 @@ KV_FORMAT="${KV_FORMAT:-}"
 REASONING_EFFORT="${REASONING_EFFORT:-}"
 
 usage() {
-    sed -n '2,50p' "$0" | sed 's/^# \{0,1\}//'
+    # Line 2 to the first blank line = the whole header, so documenting a new
+    # knob never silently cuts the help text short.
+    sed -n '2,/^$/{/^$/!p;}' "$0" | sed 's/^# \{0,1\}//'
     exit 1
 }
 
@@ -163,6 +182,58 @@ resolve_model() {
     printf '%s\n' "$MODEL_FALLBACK"
 }
 
+# The directory models.local maps a model id to (raw, unverified). The point is
+# the box's own weight library — strata's, an external disk — so weights this
+# Mac already holds are served from disk instead of pulled again into the
+# Splash cache.
+model_dir_mapped() {
+    [ -f "$MODEL_LOCAL" ] || return 0
+    awk -v want="$1" -v file="$MODEL_LOCAL" '
+        /^[ \t]*(#|$)/ { next }
+        {
+            i = index($0, "->")
+            if (i == 0) {
+                # A line that is not a comment and not an entry is a typo, and
+                # the typo is silent in the worst way: no mapping, so the next
+                # `up` pulls the whole model from the Hub.
+                printf "note: %s line %d is not an entry (expected \"id -> /abs/dir\"): %s\n", file, NR, $0 > "/dev/stderr"
+                next
+            }
+            id = substr($0, 1, i - 1)
+            dir = substr($0, i + 2)
+            gsub(/^[ \t]+|[ \t]+$/, "", id)
+            gsub(/^[ \t]+|[ \t]+$/, "", dir)
+            if (id == want && dir != "") { print dir; exit }
+        }
+    ' "$MODEL_LOCAL"
+}
+
+# Where the resolved model comes from: a directory on disk, or nothing at all
+# (= the Hub, splash's own download). $MODEL_DIR is an explicit one-off and has
+# to point somewhere: a typo there asking for a ~100 GB pull is the one failure
+# worth hard-failing on. A models.local entry whose directory went missing is
+# not a typo in *this* command, so it warns and keeps the documented first-pick
+# behaviour (Hub pull).
+resolve_model_dir() {
+    if [ -n "${MODEL_DIR:-}" ]; then
+        [ -d "$MODEL_DIR" ] || {
+            echo "splash-ctl: MODEL_DIR '$MODEL_DIR' is not a directory" >&2
+            return 1
+        }
+        printf '%s\n' "$MODEL_DIR"
+        return 0
+    fi
+    d=$(model_dir_mapped "$1")
+    [ -n "$d" ] || return 0
+    case "$d" in "~/"*) d="$HOME/${d#\~/}" ;; esac
+    if [ -d "$d" ]; then
+        printf '%s\n' "$d"
+        return 0
+    fi
+    echo "note: $MODEL_LOCAL maps '$1' to '$d', which is not a directory; using the Hub" >&2
+    return 0
+}
+
 listener_pid_on() {
     lsof -nP -tiTCP:"$1" -sTCP:LISTEN 2>/dev/null | head -n 1
 }
@@ -226,34 +297,43 @@ engine_supports() {
 do_up() {
     engine=$(resolve_engine start) || return 1
     MODEL=$(resolve_model "$PORT")
+    model_dir=$(resolve_model_dir "$MODEL") || return 1
     if ready; then
         m=$(last_served_model "$PORT")
         echo "server already ready on :$PORT${m:+ (model $m)}"
         launch_webui
         return 0
     fi
-    echo "starting $engine serve --model $MODEL --port $PORT ..."
+    if [ -n "$model_dir" ] && ! engine_supports --model-dir; then
+        echo "splash-ctl: $engine has no --model-dir, so '$MODEL' cannot be served from '$model_dir'. Starting it anyway would pull the whole model from the Hub; unset MODEL_DIR / MODEL_LOCAL to do that on purpose." >&2
+        return 1
+    fi
+    echo "starting $engine serve --model $MODEL${model_dir:+ --model-dir \"$model_dir\"} --port $PORT ..."
     mkdir -p "$LOG_DIR"
-    serve_args="--model $MODEL --port $PORT --api-key $(api_key_for)"
-    [ "$DISABLE_ANE" = "1" ] && serve_args="$serve_args --disable-ane"
-    engine_supports --host && serve_args="$serve_args --host $HOST"
+    # Positional parameters, not one argument string: a local model directory
+    # can hold spaces ("~/Library/Application Support/..."), which a word-split
+    # $serve_args would tear in two.
+    set -- --model "$MODEL" --port "$PORT" --api-key "$(api_key_for)"
+    [ -n "$model_dir" ] && set -- "$@" --model-dir "$model_dir"
+    [ "$DISABLE_ANE" = "1" ] && set -- "$@" --disable-ane
+    engine_supports --host && set -- "$@" --host "$HOST"
     for h in $ALLOWED_HOSTS; do
-        engine_supports --allowed-host && serve_args="$serve_args --allowed-host $h"
+        engine_supports --allowed-host && set -- "$@" --allowed-host "$h"
     done
-    [ -n "$PREFILL_BOUND_MS" ] && engine_supports --prefill-bound-ms && serve_args="$serve_args --prefill-bound-ms $PREFILL_BOUND_MS"
-    [ -n "$DECODE_SHARE" ]     && serve_args="$serve_args --decode-share $DECODE_SHARE"
-    [ -n "$MAX_MEMORY" ]       && serve_args="$serve_args --max-memory $MAX_MEMORY"
-    [ -n "$MAX_CONTEXT" ]      && serve_args="$serve_args --max-context $MAX_CONTEXT"
-    [ -n "$PREFILL_MODE" ]     && engine_supports --prefill-mode && serve_args="$serve_args --prefill-mode $PREFILL_MODE"
-    [ -n "$IDLE_RELEASE" ]     && serve_args="$serve_args --idle-release $IDLE_RELEASE"
-    [ -n "$KV_FORMAT" ]        && serve_args="$serve_args --kv-format $KV_FORMAT"
-    [ -n "$REASONING_EFFORT" ] && serve_args="$serve_args --default-reasoning-effort $REASONING_EFFORT"
+    [ -n "$PREFILL_BOUND_MS" ] && engine_supports --prefill-bound-ms && set -- "$@" --prefill-bound-ms "$PREFILL_BOUND_MS"
+    [ -n "$DECODE_SHARE" ]     && set -- "$@" --decode-share "$DECODE_SHARE"
+    [ -n "$MAX_MEMORY" ]       && set -- "$@" --max-memory "$MAX_MEMORY"
+    [ -n "$MAX_CONTEXT" ]      && set -- "$@" --max-context "$MAX_CONTEXT"
+    [ -n "$PREFILL_MODE" ]     && engine_supports --prefill-mode && set -- "$@" --prefill-mode "$PREFILL_MODE"
+    [ -n "$IDLE_RELEASE" ]     && set -- "$@" --idle-release "$IDLE_RELEASE"
+    [ -n "$KV_FORMAT" ]        && set -- "$@" --kv-format "$KV_FORMAT"
+    [ -n "$REASONING_EFFORT" ] && set -- "$@" --default-reasoning-effort "$REASONING_EFFORT"
 
     # Crash traces land in ~/Library/Logs/Splash/crash on the next failure.
     # AGX_RELAX_CDM_CTXSTORE_TIMEOUT=1: the macOS GPU watchdog aborts sustained
     # Metal work (kIOGPUCommandBufferCallbackErrorImpactingInteractivity) while
     # the display is active; long prefills get killed without this.
-    AGX_RELAX_CDM_CTXSTORE_TIMEOUT=1 SPLASH_CRASH_TRACE=1 nohup "$engine" serve $serve_args >>"$LOG_FILE" 2>&1 &
+    AGX_RELAX_CDM_CTXSTORE_TIMEOUT=1 SPLASH_CRASH_TRACE=1 nohup "$engine" serve "$@" >>"$LOG_FILE" 2>&1 &
     server_pid=$!
     printf '%s\n' "$server_pid" >"$PID_FILE"
     echo -n "waiting for ready (pid $server_pid; log $LOG_FILE; stop with splash-ctl stop) "
@@ -311,6 +391,20 @@ launch_webui() {
         echo "note: webui failed to listen on :$webui_port (see $webui_log); continuing without it"
     else
         echo "webui  http://127.0.0.1:$webui_port  (kill it with splash-ctl webui stop)"
+    fi
+}
+
+# What `up` would start, and from where. The mapping is otherwise invisible,
+# and a wrong models.local line is far cheaper to find here than inside a
+# 100 GB download.
+do_model() {
+    m=$(resolve_model "$PORT")
+    d=$(resolve_model_dir "$m") || return 1
+    echo "model  $m"
+    if [ -n "$d" ]; then
+        echo "dir    $d"
+    else
+        echo "dir    Hub (no models.local entry for this id)"
     fi
 }
 
@@ -502,6 +596,7 @@ do_webui_stop() {
 case "$cmd" in
     status) do_status ;;
     up) do_up ;;
+    model) do_model ;;
     stop) do_stop ;;
     restart) do_stop; do_up ;;
     logs) do_logs ;;

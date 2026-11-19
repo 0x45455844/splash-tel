@@ -13,6 +13,9 @@
 #                    No list / no tty -> unsloth/Qwen3.8-27B-GGUF:UD-Q6_K_XL
 #   MODEL_LIST       path to this box's menu file,
 #                    default <repo checkout>/models.list
+#   MODEL_DIR        serve MODEL from this local directory instead of the Hub
+#                    (splash-ctl does it per box from models.local; see its
+#                    header) — passed through untouched
 #   PORT             server port, default 8100
 #   CTX              server context limit, e.g. 128K (K = 1024 tokens);
 #                    MAX_CONTEXT is an alias. If the live server is running

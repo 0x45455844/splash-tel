@@ -1,5 +1,5 @@
 <!-- budget: ≤ 400 lines / 12 KB — read whole by whoever adopts or debugs a box: it is the
-     whole outward interface of the scripts beside it. At 219 / 11.6 KB → ok, thin: the next
+     whole outward interface of the scripts beside it. At 224 / 11.9 KB → ok, thin: the next
      ruling here is an eviction, not an addition. Check: ~/.pi/scripts/doc-budget -->
 
 # splash-tel
@@ -90,6 +90,11 @@ tty, the fallback is `unsloth/Qwen3.8-27B-GGUF:UD-Q6_K_XL` (stock) — first
 start just pulls and runs. At the prompt you can also paste any
 `owner/repo[:variant]` HF id.
 
+An id can also be served from weights this box already holds: `models.local`
+(gitignored, beside `models.list`) maps `owner/repo[:variant] -> /abs/dir`, so
+`up` passes `--model-dir` and nothing is pulled. `MODEL_DIR` overrides it for
+one start; `splash-ctl model` prints what would start, and from where.
+
 `splash-ctl` with no `MODEL` in the environment resolves it the same way:
 the model this port last served (the engine's runtime lock records it at
 start and it survives stop), else the first entry of `models.list`, else a
@@ -104,14 +109,15 @@ that started it — manage it with `splash-ctl`, not the terminal.
 
 | Var | Default here | Meaning |
 | --- | --- | --- |
-| `MODEL` | `splash-up`: first `models.list` entry, else stock · `splash-ctl`: this port's last served model, else first entry, else fallback | HF repo id `owner/repo[:variant]`; on a tty the `splash-up` picker lists this box's local `models.list` |
+| `MODEL` | `splash-up`: first `models.list` entry · `splash-ctl`: last served model, else first entry, else stock | HF repo id `owner/repo[:variant]`; on a tty the `splash-up` picker lists `models.list` |
 | `MODEL_LIST` | `<repo checkout>/models.list` | per-box model menu file (gitignored; format above) |
+| `MODEL_DIR` / `MODEL_LOCAL` | — · `<repo checkout>/models.local` | serve an id from weights already on disk (`--model-dir`) instead of pulling from the Hub; format above |
 | `PORT` | 8100 | server port |
 | `HOST` | 0.0.0.0 | bind address; `127.0.0.1` keeps the server local-only |
 | `ALLOWED_HOSTS` | — | space-separated extra Host names to accept (`--allowed-host`), e.g. the tailscale node name; not needed for IP clients |
 | `CTX` / `MAX_CONTEXT` | engine default | context limit, `128K` = 128·1024 tokens; `splash-up` restarts the server if the live limit differs |
 | `SPLASH_CMD` | auto: `splash`, else `splash-m1` | engine launcher override |
-| `DISABLE_ANE` | 0 | ANE prefill on (measured faster on this M2 Max); set `1` to keep the FFN on the GPU if the engine ever restarts on its own |
+| `DISABLE_ANE` | 0 | ANE prefill on (measured faster here); set `1` to keep the FFN on the GPU if the engine ever restarts on its own |
 | `PREFILL_BOUND_MS` | engine default (2000) | prefill chunk bound; the flag exists only on `splash-m1`, native splash has none |
 | `DECODE_SHARE` | engine default (0.5) | decode time owed per unit of prefill time; `0` alternates one GPU command each (pinned for 1.5.0 display stalls — re-measure before pinning again) |
 | `MAX_MEMORY` | auto | e.g. `96G` |
@@ -205,7 +211,7 @@ manageable. Same pattern for the webui's pid file.
 ## Repo contents
 
 - `setup.sh` — one-shot install / update (engine + scripts) for a fresh Mac
-- `splash-ctl` — server control: up / status / stop / restart / logs / key
+- `splash-ctl` — server control: up / model / status / stop / restart / logs / key
 - `splash-up` — the everyday launcher: server + models.json + `exec pi`
 - `splash-tel` — live /status + /metrics dashboard
 - `splash-webui` — loopback-only telemetry page (port + 1): the same fields
@@ -214,6 +220,5 @@ manageable. Same pattern for the webui's pid file.
   `--key-file` keep that from colliding with this box's own page and key
 - `splash-mirror` — start/stop/status for those mirrors, by name, over a
   `mirrors.txt` of names and a `api-keys/<name>-<port>` key convention
-- `migrate-splash-home.sh` — one-off (2025-10-15): moved the splash-m1
-  program tree from `~/Library/Application Support/Splash-M1` to
-  `~/.tools/splash`; history, superseded by `setup.sh`
+- `migrate-splash-home.sh` — one-off, superseded by `setup.sh`: moved the
+  splash-m1 program tree to `~/.tools/splash`

@@ -1,3 +1,7 @@
 # Per-box model menu — hardware differs per box, so it is deliberately
 # local and never shared through git.
 models.list
+# Per-box map of model id -> local weights directory (same reason).
+models.local
+# Session scratch (handoffs, detached-run logs): never for git.
+.scratch/
