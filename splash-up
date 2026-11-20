@@ -2,8 +2,8 @@
 # splash-up — everyday launcher for Splash + pi.
 #
 # One command: make sure the Splash server is up on $PORT (delegated to
-# splash-ctl up), create the pi models.json entry for this box if none exists,
-# then exec pi wired to it.
+# splash-ctl up), keep the pi models.json row for this box pointed at what it
+# serves (one row; only its `id` is ever written), then exec pi wired to it.
 #
 # Keys (env vars):
 #   MODEL            HF repo id; unset on an interactive tty -> pick from
@@ -220,13 +220,22 @@ try:
             "apiKey": key_reference,
             "models": [],
         }
-        created.append(f"provider {provider_name}")
+        created.append(f"created provider {provider_name}")
     models = provider.setdefault("models", [])
-    if not any(m.get("id") == model_id for m in models):
+    if not models:
         # A floor entry so `pi --model $MODEL` resolves before the scout probes;
         # live registration replaces this list with what the engine serves.
         models.append({"id": model_id, "reasoning": True, "input": ["text", "image"]})
-        created.append(f"model {model_id}")
+        created.append(f"created model {model_id}")
+    elif models[0].get("id") != model_id:
+        # ONE row per provider, and its `id` is the nameplate the scout joins
+        # policy on: `declaredPolicy(provider, served.id)` matches by id, so a row
+        # naming a weight that is not resident is a row whose sampling is never
+        # sent. This script is the party that knows what it just served, so it
+        # re-points the id: the one field a swap makes stale, and the only field
+        # written here. Hand-authored `samplingParams` survives every launch.
+        models[0]["id"] = model_id
+        created.append(f"model id -> {model_id}")
     if not created:
         print(f"models.json: untouched (:{port} already declared)")
     else:
@@ -246,7 +255,13 @@ try:
         finally:
             with suppress(FileNotFoundError):
                 os.unlink(tmp)
-        print(f"models.json: created {', '.join(created)} for :{port}")
+        print(f"models.json: {', '.join(created)} for :{port}")
+        if len(models) > 1:
+            # Rows a previous convention left behind: the join is by id, so an
+            # extra row can only ever apply to the weight it names. Deleting one
+            # deletes whoever hand-typed its sampling, so this says and does not.
+            print(f"models.json: note — {len(models)} rows declared; only the first "
+                  f"is maintained, merge the rest by hand")
 finally:
     os.close(lock_fd)
 PYEOF

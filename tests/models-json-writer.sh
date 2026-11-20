@@ -1,0 +1,134 @@
+#!/bin/sh
+# tests/models-json-writer.sh — gate for the models.json writer inside splash-up.
+#
+# What it protects: the row pi resolves its model from, and the one field this
+# script is allowed to change. The contract in two sentences — splash-up keeps
+# ONE row per provider and re-points its `id` to whatever it just served, because
+# the scout joins policy by id and a row naming a weight that is not resident
+# carries sampling nobody sends; everything else in the file is the author's, and
+# a launch must leave it byte-identical.
+#
+# Two failures it exists to catch, both silent:
+#   * appending a row per weight (the old behaviour): with two rows the strict id
+#     join is back, so a swapped engine quietly loses hand-authored sampling;
+#   * matching a provider by PORT ONLY, which on a box that declares a remote
+#     engine on :8100 appends a local model id into the other Mac's catalogue.
+#
+# Run it after touching the PYEOF block in splash-up:
+#
+#     sh tests/models-json-writer.sh     # exits 0 and prints "ALL PASS"
+#
+# No engine, no pi, no box state: the writer is extracted from the script and run
+# against fixture files in a throwaway directory.
+
+set -u
+
+repo=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
+up="$repo/splash-up"
+
+t=$(mktemp -d "${TMPDIR:-/tmp}/models-json-writer.XXXXXX") || exit 1
+cleanup() { rm -rf "$t"; }
+trap cleanup EXIT INT TERM
+
+fail=0
+ok()     { echo "  ok   $1"; }
+bad()    { echo "  FAIL $1"; fail=1; }
+# expect <label> <actual> <want>
+expect() { if [ "$2" = "$3" ]; then ok "$1"; else bad "$1 — got [$2] want [$3]"; fi; }
+# says <label> <needle>   (against $out from the last writer call)
+says()   { case "$out" in *"$2"*) ok "$1";; *) bad "$1 — output was: $out";; esac; }
+
+# ------------------------------------------------------------- the writer ----
+# Extracted, not copied: a second copy of the writer is a second answer, and the
+# suite would then pin a file nobody runs.
+sed -n "/<<'PYEOF'/,/^PYEOF$/p" "$up" | sed '1d;$d' > "$t/writer.py" || exit 1
+[ -s "$t/writer.py" ] || { echo "  FAIL no PYEOF writer found in splash-up"; exit 1; }
+blocks=$(grep -c "PYEOF" "$up")
+expect "the extraction window is the whole writer (one PYEOF block)" "$blocks" "2"
+
+run_writer() {  # run_writer <file> <model> <port> <key-ref> <provider>
+	out=$(python3 "$t/writer.py" "$1" "$2" "$3" "$4" "$5" 2>&1) \
+		|| { bad "writer exited: $out"; return; }
+}
+
+# get <file> <python expression rooted at the document>
+get() { python3 -c "
+import json,sys
+print(json.dumps(eval('json.load(open(sys.argv[1]))'+sys.argv[2]), sort_keys=True))" "$1" "$2"; }
+
+write_fixture() {  # write_fixture <file> <literal python dict for providers>
+	python3 -c "
+import json,sys
+json.dump({'providers':$2}, open(sys.argv[1],'w'), indent=2)" "$1"
+}
+
+# --- 1. nothing declared yet: the provider and its one row get created -------
+f="$t/fresh.json"
+run_writer "$f" "unsloth/A:Q4" 8100 '!!key-ctl key --show 8100' Splash
+expect "creates the provider on the loopback origin" \
+	"$(get "$f" "['providers']['Splash']['baseUrl']")" '"http://127.0.0.1:8100/v1"'
+expect "stores the key REFERENCE, never the secret" \
+	"$(get "$f" "['providers']['Splash']['apiKey']")" '"!!key-ctl key --show 8100"'
+expect "one stub row, reasoning and input included" \
+	"$(get "$f" "['providers']['Splash']['models']")" \
+	'[{"id": "unsloth/A:Q4", "input": ["text", "image"], "reasoning": true}]'
+says "and says what it created" "created model unsloth/A:Q4"
+
+# --- 2. a swap re-points the id and touches NOTHING else --------------------
+write_fixture "$f" "{'Splash':{'baseUrl':'http://localhost:8100/v1','apiKey':'k','models':[\
+{'id':'unsloth/A:Q4','reasoning':True,'input':['text','image'],\
+'samplingParams':{'temperature':0.5,'top_p':0.95},'compat':{'requireUsage':True}}]}}"
+run_writer "$f" "unsloth/B:Q6" 8100 'ignored' Splash
+expect "a swap keeps exactly ONE row (appending would put the strict id join back)" \
+	"$(get "$f" "['providers']['Splash']['models'].__len__()")" "1"
+expect "…re-points the id to the weight just served" \
+	"$(get "$f" "['providers']['Splash']['models'][0]['id']")" '"unsloth/B:Q6"'
+expect "…leaves the hand-authored sampling alone" \
+	"$(get "$f" "['providers']['Splash']['models'][0]['samplingParams']")" \
+	'{"temperature": 0.5, "top_p": 0.95}'
+expect "…leaves compat alone" \
+	"$(get "$f" "['providers']['Splash']['models'][0]['compat']")" '{"requireUsage": true}'
+expect "…leaves the author's baseUrl spelling alone" \
+	"$(get "$f" "['providers']['Splash']['baseUrl']")" '"http://localhost:8100/v1"'
+
+# --- 3. a steady state writes nothing ---------------------------------------
+before=$(shasum "$f" | cut -d' ' -f1)
+run_writer "$f" "unsloth/B:Q6" 8100 'ignored' Splash
+expect "a launch that changes nothing leaves the file byte-identical" \
+	"$(shasum "$f" | cut -d' ' -f1)" "$before"
+says "…and says so" "untouched"
+
+# --- 4. .bak is the pre-first-edit file, not the last one -------------------
+bak="$t/bak.json"
+write_fixture "$bak" "{'Splash':{'baseUrl':'http://localhost:8100/v1','apiKey':'k','models':[{'id':'unsloth/ORIGINAL:Q1'}]}}"
+run_writer "$bak" "unsloth/SECOND:Q2" 8100 k Splash
+run_writer "$bak" "unsloth/THIRD:Q3" 8100 k Splash
+expect "the .bak keeps what was there before the FIRST change" \
+	"$(get "$bak.bak" "['providers']['Splash']['models'][0]['id']")" '"unsloth/ORIGINAL:Q1"'
+expect "…while the live row names the newest weight" \
+	"$(get "$bak" "['providers']['Splash']['models'][0]['id']")" '"unsloth/THIRD:Q3"'
+
+# --- 5. legacy extra rows: kept, reported, never joined into ---------------
+legacy="$t/legacy.json"
+write_fixture "$legacy" "{'Splash':{'baseUrl':'http://localhost:8100/v1','apiKey':'k','models':[\
+{'id':'unsloth/A:Q4','samplingParams':{'temperature':0.5}},\
+{'id':'unsloth/OLD:Q3','samplingParams':{'temperature':1.0}}]}}"
+run_writer "$legacy" "unsloth/C:Q8" 8100 k Splash
+expect "a second declared row is not deleted — its sampling was hand-typed by someone" \
+	"$(get "$legacy" "['providers']['Splash']['models'].__len__()")" "2"
+says "…but the launch says only the first is maintained" "only the first"
+expect "…and the row that names a weight keeps its own id" \
+	"$(get "$legacy" "['providers']['Splash']['models'][1]['id']")" '"unsloth/OLD:Q3"'
+
+# --- 6. a port number does not identify a machine ---------------------------
+remote="$t/remote.json"
+write_fixture "$remote" "{'Splash2':{'baseUrl':'http://100.90.65.49:8100/v1','apiKey':'k','models':[{'id':'other/Mac'}]}}"
+run_writer "$remote" "unsloth/A:Q4" 8100 k Splash
+expect "a remote provider on :8100 is not the local one" \
+	"$(get "$remote" "['providers']['Splash2']['models']")" '[{"id": "other/Mac"}]'
+expect "…and the local entry is created beside it" \
+	"$(get "$remote" "['providers']['Splash']['models'][0]['id']")" '"unsloth/A:Q4"'
+
+echo
+[ $fail -eq 0 ] && echo "ALL PASS" || echo "FAILED"
+exit $fail

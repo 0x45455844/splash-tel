@@ -126,7 +126,6 @@ that started it — manage it with `splash-ctl`, not the terminal.
 | `IDLE_RELEASE` | engine default | e.g. `30m` |
 | `KV_FORMAT` | engine default | `int8` \| `bf16` |
 | `REASONING_EFFORT` | engine default | `none`…`max` |
-| `TEMPERATURE` / `TOP_P` / `TOP_K` / `MIN_P` / `PRESENCE_PENALTY` / `FREQUENCY_PENALTY` | 1.0 / 0.95 / engine defaults | sampling keys, written into pi's `models.json` by `splash-up` |
 | `THINKING` | medium | pi thinking level |
 
 Big-RAM note (128 GB): the engine sizes memory automatically; for the full
@@ -202,7 +201,7 @@ from a local probe.
 | `~/Library/Application Support/Splash/mirrors.txt` | mirror names: `<name> <host> <server-port> <page-port>` |
 | `~/Library/Logs/splash/mirror-<name>.log` / `.pid` | the mirror's own output and pid |
 | `~/Library/Application Support/Splash/runtime/serve-<port>.lock` | which model the live server serves (`splash-up` checks this before reusing a running server) |
-| `~/.pi/agent/models.json` | the `Splash:<port>` provider entry + per-model samplingParams, maintained by `splash-up` (first edit keeps a `.bak`) |
+| `~/.pi/agent/models.json` | the `Splash` provider entry and its ONE model row: `splash-up` keeps the row's `id` on what it serves and writes nothing else — sampling stays yours (first edit keeps a `.bak`) |
 | `~/.tools/splash/` | splash-m1 program tree (M2 boxes only; `SPLASH_M1_HOME`) |
 
 `status`/`stop` do not trust the pid file alone: the port listener is the
