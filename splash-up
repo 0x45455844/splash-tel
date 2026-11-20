@@ -16,6 +16,9 @@
 #   MODEL_DIR        serve MODEL from this local directory instead of the Hub
 #                    (splash-ctl does it per box from models.local; see its
 #                    header) — passed through untouched
+#   MMPROJ           vision projector GGUF of those local weights (`--mmproj`);
+#                    a GGUF served from a directory is text only without one —
+#                    also passed through untouched
 #   PORT             server port, default 8100
 #   CTX              server context limit, e.g. 128K (K = 1024 tokens);
 #                    MAX_CONTEXT is an alias. If the live server is running

@@ -4,9 +4,10 @@
 #   splash-ctl up      [PORT]   start the server if not ready, wait until
 #                               /ready answers, and exit; tuning env vars below
 #                               (server always runs with its per-port API key)
-#   splash-ctl model   [PORT]   print the model id `up` would start and the
-#                               local directory behind it (models.local), or
-#                               Hub — resolves without touching an engine
+#   splash-ctl model   [PORT]   print the model id `up` would start, the local
+#                               directory behind it (models.local) or Hub, and
+#                               the vision projector it would pass — resolves
+#                               without touching an engine
 #   splash-ctl status  [PORT]   default; model, readiness, pid, uptime, log path
 #   splash-ctl stop    [PORT]   graceful stop: SIGINT (splash's Ctrl+C),
 #                               escalate to TERM, then KILL; frees the port
@@ -34,11 +35,25 @@
 #                    the Hub copy (splash serve --model-dir). Overrides the
 #                    models.local mapping; a path that is not a directory is
 #                    an error, never a silent fallback to a Hub pull.
+#   MMPROJ           absolute path of the GGUF vision projector of those local
+#                    weights (splash serve --mmproj, which requires
+#                    --model-dir). Overrides the '+mmproj=' suffix of the
+#                    models.local entry; with MODEL_DIR naming some other
+#                    directory the mapped suffix is dropped (it belongs to the
+#                    weights it was written beside) and MMPROJ is the only way
+#                    to name one. Without a projector a GGUF served from a
+#                    directory starts TEXT ONLY — from the Hub splash picks the
+#                    projector itself, from disk it cannot guess it. A marker
+#                    with no path, or a projector that is not a file, is an
+#                    error, never a silent text-only start.
 #   MODEL_LOCAL      path to the per-box id -> directory map, default
 #                    models.local next to the script (gitignored, like
 #                    models.list). One entry per line:
-#                    owner/repo[:variant] -> /abs/dir   (blank and '#' lines
-#                    skipped, '~' at the start of the path expanded). Anything
+#                    owner/repo[:variant] -> /abs/dir [+mmproj=/abs/mmproj.gguf]
+#                    (blank and '#' lines skipped, '~' at the start of either
+#                    path expanded; the '+mmproj=' suffix runs to the end of
+#                    the line, so the projector path may hold spaces, and the
+#                    weights directory ends where the marker starts). Anything
 #                    that fails to map — a line without '->', an empty
 #                    directory, an entry for the same repo but another variant
 #                    — is reported, because the alternative silence is a
@@ -185,13 +200,19 @@ resolve_model() {
     printf '%s\n' "$MODEL_FALLBACK"
 }
 
-# The directory models.local maps a model id to (raw, unverified). The point is
-# the box's own weight library — strata's, an external disk — so weights this
-# Mac already holds are served from disk instead of pulled again into the
-# Splash cache.
-model_dir_mapped() {
+# What models.local says about a model id (raw, unverified): the directory of
+# weights this box already holds, so nothing is pulled again into the Splash
+# cache, and the vision projector named on the same line with `+mmproj=` — a
+# GGUF served from a directory is text only without one, and a shared weight
+# library is nowhere near where splash would go looking for it.
+# Output is up to three tab-prefixed lines — `D\t<dir>`, `M\t<projector>`, and
+# `E` for a `+mmproj=` marker with no path after it — either of the first two
+# absent when the entry does not carry it. Whatever fails to map is reported on
+# stderr: the alternative silence is a 100 GB download, or a text-only server
+# that reports itself as the model it was meant to be.
+models_local_entry() {
     [ -f "$MODEL_LOCAL" ] || return 0
-    awk -v want="$1" -v file="$MODEL_LOCAL" '
+    awk -v want="$1" -v file="$MODEL_LOCAL" -v explicit="${MODEL_DIR:-}" '
         function repo(s) { c = index(s, ":"); return c ? substr(s, 1, c - 1) : s }
         BEGIN { want_repo = repo(want) }
         /^[ \t]*(#|$)/ { next }
@@ -205,15 +226,51 @@ model_dir_mapped() {
                 next
             }
             id = substr($0, 1, i - 1)
-            dir = substr($0, i + 2)
+            rest = substr($0, i + 2)
             gsub(/^[ \t]+|[ \t]+$/, "", id)
+            # The optional third field, `+mmproj=/abs/mmproj.gguf`, names the
+            # projector these weights need. The marker opens a path and nothing
+            # else, so that path may hold spaces while the weights directory
+            # ends where the marker starts.
+            mp = ""
+            marker = 0
+            p = match(rest, /[ \t]+[+]mmproj=/)
+            if (p) {
+                marker = 1
+                mp = substr(rest, p + RLENGTH)
+                rest = substr(rest, 1, p - 1)
+                gsub(/[ \t]+$/, "", mp)
+            } else if (rest ~ /^[+]mmproj=/) {
+                # The marker glued to the arrow, `id ->+mmproj=/p`. It costs the
+                # entry its directory, which is reported; recognizing it keeps
+                # that report about the marker instead of about a phantom path.
+                marker = 1
+                mp = substr(rest, length("+mmproj=") + 1)
+                rest = ""
+                gsub(/^[ \t]+|[ \t]+$/, "", mp)
+            }
+            dir = rest
             gsub(/^[ \t]+|[ \t]+$/, "", dir)
+            gsub(/^[ \t]+|[ \t]+$/, "", mp)
             if (id == want) {
                 # Same silence, same price: an entry with nothing on its right
                 # maps nowhere, and what it just allowed is the big download.
-                if (dir == "")
-                    printf "note: %s line %d maps %s to an empty directory; using the Hub\n", file, NR, want > "/dev/stderr"
-                else print dir
+                # Under an explicit MODEL_DIR the note stays true: the entry IS
+                # broken, but this start has its directory from elsewhere.
+                if (dir == "") {
+                    tail = (explicit == "") ? "; using the Hub" : "; MODEL_DIR names the directory instead"
+                    printf "note: %s line %d maps %s to an empty directory%s\n", file, NR, want, tail > "/dev/stderr"
+                    # A projector with no directory to carry it is written intent
+                    # thrown away: say so, or the note reads like a path typo.
+                    if (marker && mp != "")
+                        printf "note: %s line %d names the projector %s, which travels with the directory it cannot find\n", file, NR, mp > "/dev/stderr"
+                } else print "D\t" dir
+                # `+mmproj=` with nothing after it is a marker with no
+                # projector: the text-only start the marker was written to
+                # prevent. So it is a line for the caller to stop on, not a
+                # note the caller can read past.
+                if (marker && mp == "") print "E"
+                if (dir != "" && mp != "") print "M\t" mp
                 found = 1
                 exit
             }
@@ -224,35 +281,92 @@ model_dir_mapped() {
             if (near == "" && dir != "" && repo(id) == want_repo) near = id " -> " dir
         }
         END {
-            if (!found && near != "")
+            # An explicit MODEL_DIR already decided where the weights come
+            # from, so a variant the file does not map is no obstacle to it.
+            if (!found && near != "" && explicit == "")
                 printf "note: %s maps %s, not %s — no local copy of this variant; using the Hub\n", file, near, want > "/dev/stderr"
         }
     ' "$MODEL_LOCAL"
 }
 
-# Where the resolved model comes from: a directory on disk, or nothing at all
-# (= the Hub, splash's own download). $MODEL_DIR is an explicit one-off and has
-# to point somewhere: a typo there asking for a ~100 GB pull is the one failure
-# worth hard-failing on. A models.local entry whose directory went missing is
-# not a typo in *this* command, so it warns and keeps the documented first-pick
-# behaviour (Hub pull).
-resolve_model_dir() {
+# Where this pick comes from, in two globals: LOCAL_DIR, the directory of
+# weights on disk (empty = the Hub, splash's own download), and LOCAL_MMPROJ,
+# the projector to hand it (empty = text only). $MODEL_DIR and $MMPROJ are
+# explicit one-offs and override the mapping, and they have to point somewhere:
+# a typo there asking for a ~100 GB pull, or for a server that quietly serves
+# no pictures, is the one failure worth hard-failing on. A models.local entry
+# whose directory went missing is not a typo in *this* command, so it warns and
+# keeps the documented first-pick behaviour (Hub pull). A projector that was
+# named and is not there is different: text only is not a Hub pull but a model
+# with half its modalities, and no client can tell from the model id, so it
+# stops. Same for a marker with no path after it, and for a projector inherited
+# by a MODEL_DIR that names other weights — that one is a note, because naming
+# other weights is exactly what MODEL_DIR is for.
+resolve_local_model() {
+    LOCAL_DIR=''
+    LOCAL_MMPROJ=''
+    mapped_dir=''
+    mapped_mmproj=''
+    marker_without_path=''
+    entry=$(models_local_entry "$1")
+    tab=$(printf '\t')
+    while IFS=$tab read -r field value; do
+        case "$field" in
+            D) mapped_dir=$value ;;
+            M) mapped_mmproj=$value ;;
+            E) marker_without_path=1 ;;
+        esac
+    done <<EOF
+$entry
+EOF
+    if [ -n "$marker_without_path" ]; then
+        # MODEL_DIR decides on its own, so a broken marker cannot stop it; it
+        # still gets said, because the entry the reader trusts is broken.
+        if [ -n "${MODEL_DIR:-}" ]; then
+            echo "note: the '$1' entry of $MODEL_LOCAL ends in '+mmproj=' with no path after it; MODEL_DIR supplies the directory, so MMPROJ is the only way to name a projector for this start." >&2
+        else
+            echo "splash-ctl: the '$1' entry of $MODEL_LOCAL ends in '+mmproj=' with no path after it, which would start TEXT ONLY. Name the projector's GGUF after the marker, or drop the marker." >&2
+            return 1
+        fi
+    fi
+    case "$mapped_dir" in "~/"*) mapped_dir="$HOME/${mapped_dir#\~/}" ;; esac
+    case "$mapped_mmproj" in "~/"*) mapped_mmproj="$HOME/${mapped_mmproj#\~/}" ;; esac
     if [ -n "${MODEL_DIR:-}" ]; then
         [ -d "$MODEL_DIR" ] || {
             echo "splash-ctl: MODEL_DIR '$MODEL_DIR' is not a directory" >&2
             return 1
         }
-        printf '%s\n' "$MODEL_DIR"
-        return 0
+        LOCAL_DIR="$MODEL_DIR"
+        # A projector belongs to the weights its marker was written beside, so
+        # the one-off keeps it only when it names that same directory. Carrying
+        # it to other weights is how a model gets served with the wrong tower.
+        if [ -n "$mapped_mmproj" ]; then
+            if [ "$mapped_dir" = "$MODEL_DIR" ]; then
+                LOCAL_MMPROJ="$mapped_mmproj"
+            else
+                echo "note: MODEL_DIR replaces the '$1' entry of $MODEL_LOCAL, so its '+mmproj=' projector is dropped; set MMPROJ to name the projector of '$MODEL_DIR'." >&2
+            fi
+        fi
+    else
+        LOCAL_DIR="$mapped_dir"
+        if [ -n "$LOCAL_DIR" ] && [ ! -d "$LOCAL_DIR" ]; then
+            echo "note: $MODEL_LOCAL maps '$1' to '$LOCAL_DIR', which is not a directory; using the Hub" >&2
+            LOCAL_DIR=''
+            mapped_mmproj=''
+        fi
+        LOCAL_MMPROJ="$mapped_mmproj"
     fi
-    d=$(model_dir_mapped "$1")
-    [ -n "$d" ] || return 0
-    case "$d" in "~/"*) d="$HOME/${d#\~/}" ;; esac
-    if [ -d "$d" ]; then
-        printf '%s\n' "$d"
-        return 0
+    LOCAL_MMPROJ=${MMPROJ:-$LOCAL_MMPROJ}
+    case "$LOCAL_MMPROJ" in "~/"*) LOCAL_MMPROJ="$HOME/${LOCAL_MMPROJ#\~/}" ;; esac
+    [ -n "$LOCAL_MMPROJ" ] || return 0
+    if [ ! -f "$LOCAL_MMPROJ" ]; then
+        echo "splash-ctl: vision projector '$LOCAL_MMPROJ' is not a file, so '$1' would start TEXT ONLY. Point the '+mmproj=' entry (or MMPROJ) at the projector's GGUF, or drop it to ask for text only." >&2
+        return 1
     fi
-    echo "note: $MODEL_LOCAL maps '$1' to '$d', which is not a directory; using the Hub" >&2
+    if [ -z "$LOCAL_DIR" ]; then
+        echo "splash-ctl: '$LOCAL_MMPROJ' is a vision projector but '$1' resolves to the Hub, where splash chooses the projector itself (--mmproj requires --model-dir). Map the id to local weights, or unset MMPROJ / the '+mmproj=' entry." >&2
+        return 1
+    fi
     return 0
 }
 
@@ -328,18 +442,25 @@ do_up() {
     # Only on the start path: where the weights come from matters when a server
     # is being launched, and a stale MODEL_DIR must not turn a no-op `up` on a
     # ready server into an error.
-    model_dir=$(resolve_model_dir "$MODEL") || return 1
+    resolve_local_model "$MODEL" || return 1
+    model_dir=$LOCAL_DIR
+    mmproj=$LOCAL_MMPROJ
     if [ -n "$model_dir" ] && ! engine_supports --model-dir; then
         echo "splash-ctl: $engine has no --model-dir, so '$MODEL' cannot be served from '$model_dir'. Starting it anyway would pull the whole model from the Hub; unset MODEL_DIR / MODEL_LOCAL to do that on purpose." >&2
         return 1
     fi
-    echo "starting $engine serve --model $MODEL${model_dir:+ --model-dir \"$model_dir\"} --port $PORT ..."
+    if [ -n "$mmproj" ] && ! engine_supports --mmproj; then
+        echo "splash-ctl: $engine has no --mmproj, so '$MODEL' would start TEXT ONLY while '$mmproj' was named. Serve text only on purpose by dropping the '+mmproj=' entry / MMPROJ, or update the engine." >&2
+        return 1
+    fi
+    echo "starting $engine serve --model $MODEL${model_dir:+ --model-dir \"$model_dir\"}${mmproj:+ --mmproj \"$mmproj\"} --port $PORT ..."
     mkdir -p "$LOG_DIR"
     # Positional parameters, not one argument string: a local model directory
     # can hold spaces ("~/Library/Application Support/..."), which a word-split
     # $serve_args would tear in two.
     set -- --model "$MODEL" --port "$PORT" --api-key "$(api_key_for)"
     [ -n "$model_dir" ] && set -- "$@" --model-dir "$model_dir"
+    [ -n "$mmproj" ] && set -- "$@" --mmproj "$mmproj"
     [ "$DISABLE_ANE" = "1" ] && set -- "$@" --disable-ane
     engine_supports --host && set -- "$@" --host "$HOST"
     for h in $ALLOWED_HOSTS; do
@@ -424,12 +545,19 @@ launch_webui() {
 # 100 GB download.
 do_model() {
     m=$(resolve_model "$PORT")
-    d=$(resolve_model_dir "$m") || return 1
+    resolve_local_model "$m" || return 1
     echo "model  $m"
-    if [ -n "$d" ]; then
-        echo "dir    $d"
+    if [ -n "$LOCAL_DIR" ]; then
+        echo "dir    $LOCAL_DIR"
     else
         echo "dir    Hub (no models.local entry for this id)"
+    fi
+    if [ -n "$LOCAL_MMPROJ" ]; then
+        echo "mmproj $LOCAL_MMPROJ"
+    elif [ -n "$LOCAL_DIR" ]; then
+        echo "mmproj none (text only)"
+    else
+        echo "mmproj Hub (splash chooses the projector itself)"
     fi
 }
 

@@ -92,14 +92,15 @@ start just pulls and runs. At the prompt you can also paste any
 
 An id can also be served from weights this box already holds: `models.local`
 (gitignored, beside `models.list`) maps `owner/repo[:variant] -> /abs/dir`, so
-`up` passes `--model-dir` and nothing is pulled. `MODEL_DIR` overrides it for
-one start; `splash-ctl model` prints what would start, and from where.
+`up` passes `--model-dir` and nothing is pulled; add `+mmproj=/abs/file` to the
+same line and `up` passes `--mmproj` too — without a projector a GGUF served
+from a directory is text only. `MODEL_DIR` / `MMPROJ` override one entry for one
+start; `splash-ctl model` prints what would start, from where, and with what
+projector.
 
-`splash-ctl` with no `MODEL` in the environment resolves it the same way:
-the model this port last served (the engine's runtime lock records it at
-start and it survives stop), else the first entry of `models.list`, else a
-hardcoded fallback — so a plain `splash-ctl restart` comes back on the model
-that was running, not on a new default.
+`splash-ctl` with no `MODEL` starts the model this port last served — the
+runtime lock records it and it survives `stop`, so a plain `restart` comes back
+on what was running, not on a new default.
 
 The first `up` downloads the model + DFlash 2 draft and can take a while;
 `splash-ctl up` waits up to 15 minutes. The server outlives the terminal
@@ -111,7 +112,7 @@ that started it — manage it with `splash-ctl`, not the terminal.
 | --- | --- | --- |
 | `MODEL` | `splash-up`: first `models.list` entry · `splash-ctl`: last served model, else first entry, else stock | HF repo id `owner/repo[:variant]`; on a tty the `splash-up` picker lists `models.list` |
 | `MODEL_LIST` | `<repo checkout>/models.list` | per-box model menu file (gitignored; format above) |
-| `MODEL_DIR` / `MODEL_LOCAL` | — · `<repo checkout>/models.local` | serve an id from weights already on disk (`--model-dir`) instead of pulling from the Hub; format above |
+| `MODEL_DIR` / `MODEL_LOCAL` / `MMPROJ` | — · `<repo checkout>/models.local` · — | serve an id from weights already on disk (`--model-dir`), with the vision projector of a GGUF (`--mmproj`); format above |
 | `PORT` | 8100 | server port |
 | `HOST` | 0.0.0.0 | bind address; `127.0.0.1` keeps the server local-only |
 | `ALLOWED_HOSTS` | — | space-separated extra Host names to accept (`--allowed-host`), e.g. the tailscale node name; not needed for IP clients |
