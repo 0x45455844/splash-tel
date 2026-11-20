@@ -3,10 +3,11 @@
 #
 # What it protects: the row pi resolves its model from, and the one field this
 # script is allowed to change. The contract in two sentences — splash-up keeps
-# ONE row per provider and re-points its `id` to whatever it just served, because
-# the scout joins policy by id and a row naming a weight that is not resident
-# carries sampling nobody sends; everything else in the file is the author's, and
-# a launch must leave it byte-identical.
+# ONE row per provider and re-points its `id` to whatever it just served, but only
+# when NO row already names that weight: the scout joins policy by id and takes the
+# FIRST match, so a second row under one id would hand the served weight another
+# row's sampling (round-1 finding, case 7). Everything else in the file is the
+# author's, and a launch must leave it byte-identical.
 #
 # Two failures it exists to catch, both silent:
 #   * appending a row per weight (the old behaviour): with two rows the strict id
