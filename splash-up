@@ -227,13 +227,18 @@ try:
         # live registration replaces this list with what the engine serves.
         models.append({"id": model_id, "reasoning": True, "input": ["text", "image"]})
         created.append(f"created model {model_id}")
-    elif models[0].get("id") != model_id:
+    elif not any(m.get("id") == model_id for m in models):
         # ONE row per provider, and its `id` is the nameplate the scout joins
         # policy on: `declaredPolicy(provider, served.id)` matches by id, so a row
         # naming a weight that is not resident is a row whose sampling is never
         # sent. This script is the party that knows what it just served, so it
         # re-points the id: the one field a swap makes stale, and the only field
         # written here. Hand-authored `samplingParams` survives every launch.
+        #
+        # Only when NO row names it. A legacy row further down may already be that
+        # nameplate, and the join returns the FIRST match: re-pointing row 1 would
+        # put two rows under one id and hand the served weight row 1's sampling —
+        # the silent mis-sampling this whole rule exists to remove.
         models[0]["id"] = model_id
         created.append(f"model id -> {model_id}")
     if not created:

@@ -129,6 +129,26 @@ expect "a remote provider on :8100 is not the local one" \
 expect "…and the local entry is created beside it" \
 	"$(get "$remote" "['providers']['Splash']['models'][0]['id']")" '"unsloth/A:Q4"'
 
+# --- 7. a LEGACY row further down already names the served weight -----------
+# The join returns the FIRST row whose id matches, so re-pointing row 1 here would
+# put two rows under one id and hand the served weight row 1's sampling — the
+# silent mis-sampling the single-row rule exists to remove. Review round 1 caught
+# this and reproduced it against the extracted writer.
+dup="$t/dup-join.json"
+write_fixture "$dup" "{'Splash':{'baseUrl':'http://localhost:8100/v1','apiKey':'k','models':[\
+{'id':'unsloth/A:Q4','samplingParams':{'temperature':0.5}},\
+{'id':'unsloth/B:Q6','samplingParams':{'temperature':1.0}}]}}"
+run_writer "$dup" "unsloth/B:Q6" 8100 k Splash
+ids=$(python3 -c "
+import json,sys
+print(json.dumps([m['id'] for m in json.load(open(sys.argv[1]))['providers']['Splash']['models']]))" "$dup")
+expect "launching a weight a later row already names invents no duplicate id" \
+	"$ids" '["unsloth/A:Q4", "unsloth/B:Q6"]'
+expect "…and the served weight keeps the sampling its OWN row names, not row 1's" \
+	"$(get "$dup" "['providers']['Splash']['models'][1]['samplingParams']")" \
+	'{"temperature": 1.0}'
+says "…so the launch has nothing to write" "untouched"
+
 echo
 [ $fail -eq 0 ] && echo "ALL PASS" || echo "FAILED"
 exit $fail
