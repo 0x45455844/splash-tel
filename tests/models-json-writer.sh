@@ -221,6 +221,8 @@ expect "naming a remote provider still re-points only its id" \
 	"$(get "$named" "['providers']['Splash2']['models'][0]['id']")" '"unsloth/OTHER:Q9"'
 expect "…and writes no window into the remote row either" \
 	"$(get "$named" "['providers']['Splash2']['models'][0].get('contextWindow')")" "262144"
+expect "…nor a maxTokens over its author's" \
+	"$(get "$named" "['providers']['Splash2']['models'][0].get('maxTokens')")" "16384"
 expect "…creating no local provider on the way" \
 	"$(get "$named" "['providers'].get('Splash')")" "null"
 
