@@ -13,7 +13,11 @@
 #   * appending a row per weight (the old behaviour): with two rows the strict id
 #     join is back, so a swapped engine quietly loses hand-authored sampling;
 #   * matching a provider by PORT ONLY, which on a box that declares a remote
-#     engine on :8100 appends a local model id into the other Mac's catalogue.
+#     engine on :8100 appends a local model id into the other Mac's catalogue;
+#   * writing a `contextWindow` into a LOOPBACK row (case 8): every row this
+#     writer creates is loopback by construction, so every one of them is a row
+#     the scout re-registers at startup — see the case for why a number here is
+#     the wrong place for the window.
 #
 # Run it after touching the PYEOF block in splash-up:
 #
@@ -149,6 +153,60 @@ expect "…and the served weight keeps the sampling its OWN row names, not row 1
 	"$(get "$dup" "['providers']['Splash']['models'][1]['samplingParams']")" \
 	'{"temperature": 1.0}'
 says "…so the launch has nothing to write" "untouched"
+
+# --- 8. the window belongs to the probe, not to this script ----------------
+# A row carries `contextWindow` exactly when nothing probes it
+# (ext-scout `models-json-bootstrap.md`). Both write paths here — create the
+# provider, re-point the id — land on a LOOPBACK row, because the reuse test
+# requires a loopback host, and the scout replaces that provider's whole model
+# list at every startup. So a number written here is read only before the first
+# probe, and pi's compaction is driven by the model's window: too small and the
+# session compacts early, too big and it dies on a context-length error. The
+# launcher knows the `--max-context` it passed; it does not own the row's number.
+win="$t/window.json"
+run_writer "$win" "unsloth/A:Q4" 8100 k Splash
+expect "a created row carries NO contextWindow" \
+	"$(get "$win" "['providers']['Splash']['models'][0].get('contextWindow')")" "null"
+expect "…and no maxTokens either" \
+	"$(get "$win" "['providers']['Splash']['models'][0].get('maxTokens')")" "null"
+
+# The other half of the same silence: this script neither states the window nor
+# wipes one. A row that had none must still have none after the re-point — the
+# create path is not the only one that writes a row.
+plain="$t/window-plain.json"
+write_fixture "$plain" "{'Splash':{'baseUrl':'http://localhost:8100/v1','apiKey':'k','models':[\
+{'id':'unsloth/A:Q4','samplingParams':{'temperature':0.5}}]}}"
+run_writer "$plain" "unsloth/B:Q6" 8100 k Splash
+expect "a re-point adds no window to a row that had none" \
+	"$(get "$plain" "['providers']['Splash']['models'][0].get('contextWindow')")" "null"
+
+# And it does not wipe one either: deleting a hand-typed number would delete
+# whoever typed it. The numbers here are deliberately odd — a fixture that
+# happened to match a launcher's own default would pass even if the writer wrote
+# a window in (measured: it did, on the first draft of this case).
+typed="$t/window-typed.json"
+write_fixture "$typed" "{'Splash':{'baseUrl':'http://localhost:8100/v1','apiKey':'k','models':[\
+{'id':'unsloth/A:Q4','contextWindow':200000,'maxTokens':4096}]}}"
+run_writer "$typed" "unsloth/B:Q6" 8100 k Splash
+expect "a re-point leaves a hand-typed window alone" \
+	"$(get "$typed" "['providers']['Splash']['models'][0].get('contextWindow')")" "200000"
+expect "…and the hand-typed maxTokens" \
+	"$(get "$typed" "['providers']['Splash']['models'][0].get('maxTokens')")" "4096"
+expect "…while the id still re-points to what was served" \
+	"$(get "$typed" "['providers']['Splash']['models'][0]['id']")" '"unsloth/B:Q6"'
+
+# The one row where the number IS load-bearing: a remote origin is in no probe
+# list, so its window is the hand-author's to state and nobody else's to touch.
+rwin="$t/window-remote.json"
+write_fixture "$rwin" "{'Splash2':{'baseUrl':'http://100.90.65.49:8100/v1','apiKey':'k','models':[\
+{'id':'other/Mac','contextWindow':262144,'maxTokens':16384}]}}"
+run_writer "$rwin" "unsloth/A:Q4" 8100 k Splash
+expect "the remote row keeps the window its author typed" \
+	"$(get "$rwin" "['providers']['Splash2']['models'][0].get('contextWindow')")" "262144"
+expect "…and the launch puts its own row on the loopback origin, not there" \
+	"$(get "$rwin" "['providers']['Splash']['baseUrl']")" '"http://127.0.0.1:8100/v1"'
+expect "…created with no window of its own" \
+	"$(get "$rwin" "['providers']['Splash']['models'][0].get('contextWindow')")" "null"
 
 echo
 [ $fail -eq 0 ] && echo "ALL PASS" || echo "FAILED"
