@@ -156,13 +156,16 @@ says "…so the launch has nothing to write" "untouched"
 
 # --- 8. the window belongs to the probe, not to this script ----------------
 # A row carries `contextWindow` exactly when nothing probes it
-# (ext-scout `models-json-bootstrap.md`). Both write paths here — create the
-# provider, re-point the id — land on a LOOPBACK row, because the reuse test
-# requires a loopback host, and the scout replaces that provider's whole model
-# list at every startup. So a number written here is read only before the first
-# probe, and pi's compaction is driven by the model's window: too small and the
-# session compacts early, too big and it dies on a context-length error. The
-# launcher knows the `--max-context` it passed; it does not own the row's number.
+# (ext-scout `models-json-bootstrap.md`). A row this script CREATES is loopback by
+# construction — the create path writes `http://127.0.0.1:$PORT` — and the scout
+# replaces a probed provider's whole model list at every startup, so a number
+# written here is read only before the first probe. pi's compaction is driven by
+# the model's window: too small and the session compacts early, too big and it
+# dies on a context-length error. The re-point path tests no origin at all — it
+# touches whatever row the named provider has — so the rule it obeys is the
+# origin-free one: never state the window, neither on a loopback row (the probe
+# owns it) nor on a remote one (its author does). The launcher knows the
+# `--max-context` it passed; it does not own the row's number.
 win="$t/window.json"
 run_writer "$win" "unsloth/A:Q4" 8100 k Splash
 expect "a created row carries NO contextWindow" \
@@ -207,6 +210,19 @@ expect "…and the launch puts its own row on the loopback origin, not there" \
 	"$(get "$rwin" "['providers']['Splash']['baseUrl']")" '"http://127.0.0.1:8100/v1"'
 expect "…created with no window of its own" \
 	"$(get "$rwin" "['providers']['Splash']['models'][0].get('contextWindow')")" "null"
+
+# Naming the remote provider is the re-point path with no origin test in front of
+# it — it finds the row by provider name — so the silence has to hold there too.
+named="$t/window-named.json"
+write_fixture "$named" "{'Splash2':{'baseUrl':'http://100.90.65.49:8100/v1','apiKey':'k','models':[\
+{'id':'other/Mac','contextWindow':262144,'maxTokens':16384}]}}"
+run_writer "$named" "unsloth/OTHER:Q9" 8100 k Splash2
+expect "naming a remote provider still re-points only its id" \
+	"$(get "$named" "['providers']['Splash2']['models'][0]['id']")" '"unsloth/OTHER:Q9"'
+expect "…and writes no window into the remote row either" \
+	"$(get "$named" "['providers']['Splash2']['models'][0].get('contextWindow')")" "262144"
+expect "…creating no local provider on the way" \
+	"$(get "$named" "['providers'].get('Splash')")" "null"
 
 echo
 [ $fail -eq 0 ] && echo "ALL PASS" || echo "FAILED"
