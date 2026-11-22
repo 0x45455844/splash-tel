@@ -41,6 +41,7 @@ splash-ctl stop          # graceful stop: SIGINT -> TERM -> KILL
 splash-ctl restart       # stop + up
 splash-ctl logs          # tail the serve log
 splash-ctl key           # print the per-port API key
+splash-ctl key --list    # every key file and which provider references it
 splash-ctl webui         # is the telemetry page up? (http://127.0.0.1:8101)
 splash-ctl webui stop    # kill the telemetry page (next `up` relaunches it)
 splash-tel               # live dashboard: prefill/decode tok/s, memory, KV

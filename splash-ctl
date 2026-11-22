@@ -20,11 +20,20 @@
 #                               when nothing is configured. This is the form a
 #                               client resolves its secret through (pi's
 #                               models.json apiKey: "!splash-ctl key --show …")
+#   splash-ctl key --list         census the store: every file and which
+#                               declared provider's apiKey resolves through
+#                               it. A file no provider names is printed STRAY.
 #   splash-ctl webui   [PORT]   webui status: listening? pid? server state?
 #   splash-ctl webui stop [PORT]  stop the webui (the page dies; the next
 #                               up relaunches it)
 #
 # PORT defaults to $SPLASH_PORT, then 8100 — same as splash-up and splash-tel.
+#
+# A key name is <port> or <box>-<port> (the mirror convention: a port number
+# does not identify a machine): letters, digits, '.', '-', '_', first
+# character a letter or digit, never '/'. The rule is enforced at the store
+# itself, before any write — `splash-ctl key --help` is an error, not a key
+# file named "--help".
 #
 # Serve tuning (env vars, all optional; unset = splash default unless noted):
 #   MODEL            HF repo id; unset -> the model this port last served
@@ -153,12 +162,38 @@ fi
 LOG_FILE="$LOG_DIR/serve-${PORT}.log"
 PID_FILE="$LOG_DIR/serve-${PORT}.pid"
 KEY_DIR="$HOME/Library/Application Support/Splash/api-keys"
+MODELS_JSON="${PI_CODING_AGENT_DIR:-$HOME/.pi/agent}/models.json"
 BASE_URL="http://127.0.0.1:${PORT}"
+
+# The one name rule of the key store. It cannot be "digits only": a port
+# number does not identify a machine, so the mirror convention's `m2-8100`
+# is legitimate. What it must reject is any name that escapes the directory
+# or reads like a flag — `key --help` once minted a real secret named
+# "--help", and `key ../outside` wrote one level UP, out of the store. Both
+# exited 0. Checked at the two places a key file is touched, before any
+# write, so a typo is an error instead of a parallel secret.
+key_name_ok() {
+    case "$1" in
+        [A-Za-z0-9]*) ;;      # must START with a letter/digit: kills '--help',
+        *) return 1 ;;        # '../x', '..', and the empty name
+    esac
+    case "$1" in
+        *[!A-Za-z0-9._-]*) return 1 ;;   # only these chars: kills '8100/x', 'a b'
+    esac
+    return 0
+}
+
+require_key_name() {
+    key_name_ok "$1" && return 0
+    echo "splash-ctl: '$1' is not a key name (use <port> or <box>-<port>: letters, digits, '.', '-', '_; no '/'; cannot start with '-')" >&2
+    return 1
+}
 
 # The server's API key: $SPLASH_API_KEY if set, else a per-port key file,
 # generated once. We pass --api-key explicitly (instead of relying on splash
 # reading SPLASH_API_KEY itself) so the key is always knowable via `splash-ctl key`.
 api_key_for() {
+    require_key_name "$PORT" || exit 1
     if [ -n "${SPLASH_API_KEY:-}" ]; then
         echo "$SPLASH_API_KEY"
         return
@@ -458,7 +493,11 @@ do_up() {
     # Positional parameters, not one argument string: a local model directory
     # can hold spaces ("~/Library/Application Support/..."), which a word-split
     # $serve_args would tear in two.
-    set -- --model "$MODEL" --port "$PORT" --api-key "$(api_key_for)"
+    # Resolve the key BEFORE building argv: inside $( ) an api_key_for failure
+    # exits only the subshell, so the inline form would hand the engine an
+    # EMPTY --api-key and start the server anyway.
+    api_key=$(api_key_for) || return 1
+    set -- --model "$MODEL" --port "$PORT" --api-key "$api_key"
     [ -n "$model_dir" ] && set -- "$@" --model-dir "$model_dir"
     [ -n "$mmproj" ] && set -- "$@" --mmproj "$mmproj"
     [ "$DISABLE_ANE" = "1" ] && set -- "$@" --disable-ane
@@ -644,6 +683,10 @@ do_key() {
         --show)
             [ $# -le 2 ] || { echo "splash-ctl: key --show takes at most a PORT" >&2; exit 1; }
             [ $# -eq 2 ] && PORT=$2
+            # Same rule as the mint: `key --show --help` used to RESOLVE the
+            # nonsense name ("no key configured for :--help"), which reads to
+            # a client like a wrong password rather than a typo.
+            require_key_name "$PORT" || exit 1
             if [ -n "${SPLASH_API_KEY:-}" ]; then
                 printf '%s\n' "$SPLASH_API_KEY"
                 return 0
@@ -656,10 +699,52 @@ do_key() {
             cat "$file"
             return 0
             ;;
+        --list)
+            [ $# -eq 1 ] || { echo "splash-ctl: key --list takes no PORT" >&2; exit 1; }
+            do_key_list
+            return
+            ;;
     esac
     [ $# -le 1 ] || { echo "splash-ctl: key takes at most a PORT (or --show [PORT])" >&2; exit 1; }
     [ $# -eq 1 ] && PORT=$1
     api_key_for
+}
+
+do_key_list() {
+    # Census of the store, so a stray is ANNOUNCED instead of trusted: every
+    # file, and which declared provider's apiKey resolves through it. The
+    # declarations are pi's models.json (the same file splash-up writes); a
+    # file no provider names is a secret somebody typo-minted, and a name a
+    # provider names with no file is the 401-shaped half of the same mistake.
+    python3 - "$KEY_DIR" "$MODELS_JSON" <<'PYEOF'
+import json, re, sys
+from pathlib import Path
+
+key_dir, models_json = Path(sys.argv[1]), Path(sys.argv[2]).expanduser()
+try:
+    providers = json.loads(models_json.read_text()).get("providers", {})
+except FileNotFoundError:
+    providers = {}
+except Exception as e:
+    print(f"splash-ctl: cannot read {models_json}: {e}", file=sys.stderr)
+    providers = {}
+
+# The reference form is fixed by splash-up: "!<path>/splash-ctl key --show <name>".
+refs = {}
+for name, p in providers.items():
+    m = re.search(r"splash-ctl\s+key\s+--show\s+(\S+)", str(p.get("apiKey", "")))
+    if m:
+        refs.setdefault(m.group(1), []).append(name)
+
+files = sorted(p.name for p in key_dir.iterdir() if p.is_file()) if key_dir.is_dir() else []
+for n in files:
+    who = refs.get(n)
+    print(f"{n}\t{'referenced by: ' + ', '.join(sorted(who)) if who else 'STRAY — no declared provider references it'}")
+for n in sorted(set(refs) - set(files)):
+    print(f"{n}\tMISSING — referenced by {', '.join(sorted(refs[n]))} but no such file (splash-ctl key {n} mints it)")
+strays = [n for n in files if n not in refs]
+print(f"{len(files)} file(s), {len(strays)} stray, {len(set(refs) - set(files))} missing; store: {key_dir}")
+PYEOF
 }
 
 do_webui() {
