@@ -728,6 +728,13 @@ except FileNotFoundError:
 except Exception as e:
     print(f"splash-ctl: cannot read {models_json}: {e}", file=sys.stderr)
     providers = {}
+# The whole `providers` value can be a non-dict too ("providers": "oops"),
+# which would raise on .items() and break the census's own always-exit-0
+# contract. A file pi itself cannot read is not the census's problem to fix;
+# it still has to ANSWER about the store.
+if not isinstance(providers, dict):
+    print(f"splash-ctl: {models_json} has no providers object", file=sys.stderr)
+    providers = {}
 
 # The reference form is fixed by splash-up: "!<path>/splash-ctl key --show <name>".
 # models.json is user-editable: a provider that is not a dict is a typo, and
@@ -748,7 +755,8 @@ for n in sorted(set(refs) - set(files)):
     who = ', '.join(sorted(refs[n]))
     # The mint suggestion must itself pass the store's name rule — a
     # pre-rule models.json can reference `--help`, and the census must not
-    # recommend a command that the same script now rejects.
+    # recommend a command that the same script now rejects. This pattern is
+    # the python mirror of key_name_ok above; change one, change both.
     if re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", n):
         print(f"{n}\tMISSING — referenced by {who} but no such file (splash-ctl key {n} mints it)")
     else:

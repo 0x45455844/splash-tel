@@ -170,6 +170,14 @@ out=$(PI_CODING_AGENT_DIR="$t/pi" sh "$ctl" key --list 2>&1); rc=$?
     || bad "hostile models.json: rc=$rc $out"
 case "$out" in *"key --help mints it"*) bad "suggests a command the rule rejects: $out";; *) ok "no mint suggestion for a name the rule rejects"; esac
 
+# (R2-N1) and the WHOLE providers value being a non-dict — .items() would
+# raise and the census would crash instead of answering.
+printf '%s\n' '{ "providers": "not-a-dict" }' >"$t/pi/models.json"
+out=$(PI_CODING_AGENT_DIR="$t/pi" sh "$ctl" key --list 2>&1); rc=$?
+{ [ $rc -eq 0 ] && printf '%s\n' "$out" | grep -q "0 file(s)"; } \
+    && ok "non-dict providers object: census answers, exit 0" \
+    || bad "providers=string: rc=$rc $out"
+
 echo
 [ $fail -eq 0 ] && echo "ALL PASS" || echo "FAILURES"
 exit $fail
