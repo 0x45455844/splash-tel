@@ -730,9 +730,13 @@ except Exception as e:
     providers = {}
 
 # The reference form is fixed by splash-up: "!<path>/splash-ctl key --show <name>".
+# models.json is user-editable: a provider that is not a dict is a typo, and
+# the census ANSWERS about the store — a crash with a traceback would leave
+# the stray unannounced and the exit code non-zero.
 refs = {}
 for name, p in providers.items():
-    m = re.search(r"splash-ctl\s+key\s+--show\s+(\S+)", str(p.get("apiKey", "")))
+    api = str(p.get("apiKey", "")) if isinstance(p, dict) else ""
+    m = re.search(r"splash-ctl\s+key\s+--show\s+(\S+)", api)
     if m:
         refs.setdefault(m.group(1), []).append(name)
 
@@ -741,7 +745,14 @@ for n in files:
     who = refs.get(n)
     print(f"{n}\t{'referenced by: ' + ', '.join(sorted(who)) if who else 'STRAY — no declared provider references it'}")
 for n in sorted(set(refs) - set(files)):
-    print(f"{n}\tMISSING — referenced by {', '.join(sorted(refs[n]))} but no such file (splash-ctl key {n} mints it)")
+    who = ', '.join(sorted(refs[n]))
+    # The mint suggestion must itself pass the store's name rule — a
+    # pre-rule models.json can reference `--help`, and the census must not
+    # recommend a command that the same script now rejects.
+    if re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", n):
+        print(f"{n}\tMISSING — referenced by {who} but no such file (splash-ctl key {n} mints it)")
+    else:
+        print(f"{n}\tMISSING — referenced by {who}; the name breaks the store rule, fix the apiKey in {models_json}")
 strays = [n for n in files if n not in refs]
 print(f"{len(files)} file(s), {len(strays)} stray, {len(set(refs) - set(files))} missing; store: {key_dir}")
 PYEOF

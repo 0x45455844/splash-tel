@@ -154,6 +154,22 @@ out=$(PI_CODING_AGENT_DIR="$t/pi" sh "$ctl" key --list 2>&1); rc=$?
 sh "$ctl" key --list 8100 >/dev/null 2>&1; rc=$?
 [ $rc -ne 0 ] && ok "--list takes no PORT" || bad "--list 8100 exited 0"
 
+# models.json is user-editable (R1-F1): a provider that is not a dict is a
+# typo, and the census must ANSWER, not traceback. And a pre-rule file can
+# reference a name the rule now rejects (R1-F2): MISSING must not recommend a
+# command this same script refuses to run.
+cat >"$t/pi/models.json" <<'EOF'
+{ "providers": {
+  "Weird": "not-a-dict",
+  "Ghost": { "apiKey": "!/x/splash-ctl key --show --help" }
+} }
+EOF
+out=$(PI_CODING_AGENT_DIR="$t/pi" sh "$ctl" key --list 2>&1); rc=$?
+{ [ $rc -eq 0 ] && printf '%s\n' "$out" | grep -q "^--help	MISSING"; } \
+    && ok "non-dict provider + invalid name: census answers, exit 0" \
+    || bad "hostile models.json: rc=$rc $out"
+case "$out" in *"key --help mints it"*) bad "suggests a command the rule rejects: $out";; *) ok "no mint suggestion for a name the rule rejects"; esac
+
 echo
 [ $fail -eq 0 ] && echo "ALL PASS" || echo "FAILURES"
 exit $fail
