@@ -56,7 +56,11 @@ chmod +x "$t/bin/fake-splash" "$t/bin/splash-webui"
 files_in_home() { find "$HOME" -type f 2>/dev/null; }
 
 echo "== the mint is closed: a rejected name fails and writes nothing =="
-for name in --help ../outside 8100/x .. ''; do
+# 'é' is the locale case: a bracket RANGE is locale-dependent, so in a UTF-8
+# locale [A-Za-z0-9] matches it and the store mints a key named 'é' — which the
+# ASCII-only python mirror then calls illegal. Two answers to one question.
+# (Run the suite in an ASCII locale and this case is merely redundant.)
+for name in --help ../outside 8100/x .. '' é; do
     rm -rf "$HOME/Library"
     out=$(sh "$ctl" key "$name" 2>"$t/err"); rc=$?
     if [ $rc -eq 0 ]; then
@@ -114,7 +118,28 @@ rm -f "$t/argv"; rm -rf "$HOME/Library"
     && ok "up --help: no engine, no key file (no empty --api-key)" \
     || bad "up --help rc=$rc argv=$([ -f "$t/argv" ] && tr '\n' '|' <"$t/argv")"
 
+# Positive control for the check above: the SAME fake engine does start on a
+# good name, and the server is handed the minted key. Without it the assertion
+# passes for any reason up refuses — an already-ready port says "no engine was
+# started" just as loudly as the name rule does (8100 is splash's own default,
+# so a fixed number here is a false alarm: the port is taken on a live box).
+free_port=$(python3 -c 'import socket
+s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1]); s.close()')
+rm -f "$t/argv"
+up_out=$(cd "$t" && PATH="$t/bin:$PATH" SPLASH_CMD=fake-splash MODEL=test/model \
+    sh "$ctl" up "$free_port" 2>&1); rc=$?
+if [ ! -f "$t/argv" ]; then
+    bad "the fake engine never started (up $free_port rc=$rc) — the check above proves nothing: $up_out"
+else
+    served=$(awk 'p { print; exit } /^--api-key$/ { p = 1 }' "$t/argv")
+    minted=$(cat "$KEYS/$free_port" 2>/dev/null)
+    { [ -n "$served" ] && [ "$served" = "$minted" ]; } \
+        && ok "up hands the engine the key it minted for the port" \
+        || bad "--api-key [$served] vs minted [$minted]"
+fi
+
 echo "== census: key --list names every file and who references it =="
+rm -rf "$HOME/Library"   # the `up` control minted a key for its own port
 sh "$ctl" key 8100 >/dev/null 2>&1
 sh "$ctl" key m2-8100 >/dev/null 2>&1
 sh "$ctl" key 9999 >/dev/null 2>&1   # a stray: minted, referenced by nobody
@@ -137,7 +162,7 @@ printf '%s\n' "$out" | grep -q "^7777	MISSING" \
 printf '%s\n' "$out" | grep -q "^m2-8100	referenced by: Remote$" \
     && ok "box-prefixed file matched to its provider" || bad "--list: $out"
 case "$out" in *OMLX*) bad "a non-splash-ctl apiKey claimed the census: $out";; *) ok "other stores' apiKeys ignored";; esac
-printf '%s\n' "$out" | grep -q "3 file(s), 1 stray, 1 missing" \
+printf '%s\n' "$out" | grep -q "3 file(s), 1 stray, 1 missing, 0 broken" \
     && ok "summary counts" || bad "summary: $out"
 
 # No models.json at all: every file is a stranger, and the census says so
@@ -154,10 +179,41 @@ out=$(PI_CODING_AGENT_DIR="$t/pi" sh "$ctl" key --list 2>&1); rc=$?
 sh "$ctl" key --list 8100 >/dev/null 2>&1; rc=$?
 [ $rc -ne 0 ] && ok "--list takes no PORT" || bad "--list 8100 exited 0"
 
+# A pre-rule mint a provider still references: the FILE exists, so the census
+# used to print "referenced by: X" and vouch for it — while `key --show --help`
+# refuses the name and every request through that provider 401s. The census's
+# whole job is to announce the broken half, not to trust it.
+rm -rf "$HOME/Library"
+mkdir -p "$KEYS"
+printf 'deadbeef\n' >"$KEYS/--help"
+printf 'cafe\n' >"$KEYS/8100"
+cat >"$t/pi/models.json" <<EOF
+{ "providers": {
+  "Splash": { "apiKey": "!$ctl key --show --help" },
+  "Ok":     { "apiKey": "!$ctl key --show 8100" }
+} }
+EOF
+out=$(PI_CODING_AGENT_DIR="$t/pi" sh "$ctl" key --list 2>&1); rc=$?
+{ [ $rc -eq 0 ] && printf '%s\n' "$out" | grep -q "^--help	BROKEN"; } \
+    && ok "a pre-rule file a provider references is announced BROKEN" \
+    || bad "broken reference: rc=$rc $out"
+case "$out" in *"--help	referenced by"*) bad "the census vouched for a reference the rule rejects: $out";; *) ok "no 'referenced by' for a name the rule rejects"; esac
+printf '%s\n' "$out" | grep -q "^8100	referenced by: Ok$" \
+    && ok "the good file beside it is still reported normally" || bad "broken reference: $out"
+printf '%s\n' "$out" | grep -q "2 file(s), 0 stray, 0 missing, 1 broken" \
+    && ok "summary counts the broken one" || bad "summary: $out"
+
+# And the same file with nobody referencing it is both halves at once.
+printf '%s\n' '{ "providers": {} }' >"$t/pi/models.json"
+out=$(PI_CODING_AGENT_DIR="$t/pi" sh "$ctl" key --list 2>&1)
+printf '%s\n' "$out" | grep -q "^--help	STRAY + BROKEN" \
+    && ok "an unreferenced pre-rule file is STRAY + BROKEN" || bad "unreferenced bad name: $out"
+
 # models.json is user-editable (R1-F1): a provider that is not a dict is a
 # typo, and the census must ANSWER, not traceback. And a pre-rule file can
 # reference a name the rule now rejects (R1-F2): MISSING must not recommend a
 # command this same script refuses to run.
+rm -rf "$HOME/Library"   # MISSING needs a name with NO file: the block above left two
 cat >"$t/pi/models.json" <<'EOF'
 { "providers": {
   "Weird": "not-a-dict",
