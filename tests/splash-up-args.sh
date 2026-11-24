@@ -43,22 +43,47 @@ cat >"$box/bin/splash-ctl" <<'EOF'
 #!/bin/sh
 # fake splash-ctl: records every call; emulates the runtime lock honestly.
 printf '%s\n' "$*" >>"$CTL_LOG"
-lock="$HOME/Library/Application Support/Splash/runtime/serve-8100.lock"
+lock="$HOME/Library/Application Support/Splash/runtime/serve-${PORT:-8100}.lock"
 case "$1" in
     key)
         [ "${2:-}" = "--show" ] && printf 'faked-key-for-tests\n'
         exit 0 ;;
     up)
-        # a ready server no-ops: only a server that is NOT up gets started here
-        if [ ! -f "$lock" ]; then
-            printf '{"pid": 4242, "model": "%s", "port": 8100}\n' "${MODEL:-}" >"$lock"
+        # "Ready" is answered by the ENGINE (/ready), not by the lock file, so
+        # the fake asks the same question: is something answering? That is the
+        # lock OR a /status that answers — and it is what makes the no-lock
+        # group below able to catch a restart at all. A fake that asked only
+        # "is the lock there?" would start a second engine in the fixture where
+        # the real one would no-op, and the restart this test looks for would
+        # never appear.
+        if [ ! -f "$lock" ] && [ -z "${FAKE_STATUS_MODEL:-}" ]; then
+            printf '{"pid": 4242, "model": "%s", "port": %s}\n' "${MODEL:-}" "${PORT:-8100}" >"$lock"
         fi
         exit 0 ;;
     restart)
-        printf '{"pid": 4243, "model": "%s", "port": 8100}\n' "${MODEL:-}" >"$lock"
+        # FAKE_RESTART_MODEL makes the restart FAIL to deliver what was asked,
+        # which is the only way to reach the post-restart re-check.
+        printf '{"pid": 4243, "model": "%s", "port": %s}\n' "${FAKE_RESTART_MODEL:-${MODEL:-}}" "${PORT:-8100}" >"$lock"
         exit 0 ;;
     *) exit 0 ;;
 esac
+EOF
+cat >"$box/bin/curl" <<'EOF'
+#!/bin/sh
+# fake curl: answers /status with whatever model the fixture says is resident.
+# It exists for the state a lock file cannot express: an engine that ANSWERS
+# while its lock is gone. Readiness is decided by /ready, not by the lock, so
+# that combination restarts a live engine unless live_model falls back to
+# /status — and a fixture whose "is it up?" is "is the lock there?" cannot see it.
+printf '%s\n' "$*" >>"${CURL_LOG:-/dev/null}"
+for a in "$@"; do
+    case "$a" in
+        */status) printf '{"instance": {"model": "%s"}}\n' "${FAKE_STATUS_MODEL:-}"
+                  exit 0 ;;
+        */ready)  printf 'ok\n'; exit 0 ;;
+    esac
+done
+exit 0
 EOF
 cat >"$box/bin/pi" <<'EOF'
 #!/bin/sh
@@ -66,15 +91,17 @@ cat >"$box/bin/pi" <<'EOF'
 printf '%s\n' "$@" >>"$PI_LOG"
 exit 0
 EOF
-chmod +x "$box/bin/splash-ctl" "$box/bin/pi"
+chmod +x "$box/bin/splash-ctl" "$box/bin/pi" "$box/bin/curl"
 
 seed_models_json() {
     printf '{\n  "providers": {\n    "Splash": {\n      "baseUrl": "http://127.0.0.1:8100/v1",\n      "api": "openai-completions",\n      "apiKey": "!$HOME/.local/bin/splash-ctl key --show 8100",\n      "models": [ { "id": "z/OldRow:V0", "reasoning": true, "samplingParams": { "temperature": 0.7 } } ]\n    }\n  }\n}\n' \
         >"$box/agent/models.json"
 }
 seed_models_json
-live_up() { printf '{"pid": 4242, "model": "%s", "port": 8100}\n' "$1" >"$runtime/serve-8100.lock"; }
-no_live() { rm -f "$runtime/serve-8100.lock"; }
+PORT=8100
+lock_path() { printf '%s/serve-%s.lock' "$runtime" "$1"; }
+live_up() { printf '{"pid": 4242, "model": "%s", "port": %s}\n' "$1" "${2:-$PORT}" >"$(lock_path "${2:-$PORT}")"; }
+no_live() { rm -f "$(lock_path "$PORT")"; }
 row_id() {
     python3 -c 'import json,sys;d=json.load(open(sys.argv[1]));p=d["providers"]["Splash"];print(p["models"][0]["id"])' \
         "$box/agent/models.json" 2>/dev/null
@@ -84,12 +111,19 @@ sampling_kept() {
 }
 
 # run [VAR=val ...] -- args...   (no tty on stdin: that is the unattended path)
+# Every knob the fakes read is passed explicitly: `env -i` gives the script an
+# empty environment, so a fixture variable that is not listed here is invisible
+# to the code under test — which is also how a PORT or FAKE_* leak between
+# groups is prevented.
 run() {
-    rm -f "$box/ctl.log" "$box/pi.log"
+    rm -f "$box/ctl.log" "$box/pi.log" "$box/curl.log"
     env -i PATH="$box/bin:/usr/bin:/bin:/usr/sbin:/sbin" HOME="$box/home" \
         PI_CODING_AGENT_DIR="$box/agent" MODEL_LIST="$box/models.list" \
-        CTL_LOG="$box/ctl.log" PI_LOG="$box/pi.log" PORT=8100 \
+        CTL_LOG="$box/ctl.log" PI_LOG="$box/pi.log" CURL_LOG="$box/curl.log" \
+        PORT="$PORT" \
         ${MODEL:+MODEL="$MODEL"} \
+        ${FAKE_STATUS_MODEL:+FAKE_STATUS_MODEL="$FAKE_STATUS_MODEL"} \
+        ${FAKE_RESTART_MODEL:+FAKE_RESTART_MODEL="$FAKE_RESTART_MODEL"} \
         sh "$box/bin/splash-up" "$@" </dev/null 2>&1
 }
 verbs() { [ -f "$box/ctl.log" ] && cat "$box/ctl.log"; }
@@ -154,6 +188,49 @@ verbs | grep -q '^restart ' && bad "restarted a server that was not running" || 
                                 || bad "row id is $(row_id), expected $BOX_DEFAULT"
 grep -qx "$BOX_DEFAULT" "$box/pi.log" && ok "pi started on the box default" || bad "pi argv: $(tr '\n' ' ' <"$box/pi.log")"
 
+echo "== an engine that ANSWERS with no lock keeps its model =="
+# The hole the lock alone leaves: readiness is `curl /ready`, not the lock file,
+# so a live engine whose lock is missing or unreadable must not read as "nothing
+# is running" — otherwise it resolves the box default and restarts a running
+# engine onto it, which is the accident this whole change exists to prevent.
+no_live
+seed_models_json
+out=$(export FAKE_STATUS_MODEL="$LIVE_MODEL"; run)
+case "$out" in *"keeping it"*) ok "the engine answered for itself: it is kept";; *) bad "silent about a live engine: $out";; esac
+verbs | grep -q '^restart ' && bad "RESTARTED a live engine because a lock file was missing: $(verbs | tr '\n' ';')" \
+                            || ok "no restart verb with the lock gone and /status answering"
+[ "$(row_id)" = "$LIVE_MODEL" ] && ok "the row names the model /status reported, not the box default" \
+                                || bad "row id is $(row_id), expected $LIVE_MODEL"
+
+echo "== a restart that does not deliver the model is an error, not a silent pi =="
+# The post-restart re-check: without it, pi starts on a model the server is not
+# serving and every answer comes from weights nobody chose.
+live_up "$LIVE_MODEL"
+seed_models_json
+out=$(export MODEL="$BOX_DEFAULT" FAKE_RESTART_MODEL="c/RefusedToSwitch:V9"; run); rc=$?
+[ "$rc" -ne 0 ] && ok "exit non-zero when the restart did not deliver MODEL (got $rc)" \
+                || bad "a restart that served the wrong model exited 0 — pi would have started on it"
+case "$out" in *"server still serves"*) ok "says which model it still serves";; *) bad "no re-check message: $out";; esac
+[ ! -f "$box/pi.log" ] && ok "and pi was never exec'd on a model the engine does not serve" \
+                       || bad "pi started anyway: $(tr '\n' ' ' <"$box/pi.log")"
+
+echo "== a port other than 8100 reads its OWN lock =="
+# Without this group, a live_model() that hardcoded serve-8100.lock would pass
+# every assertion above, and on a second box port the keep-live rule would read
+# the wrong engine ("" -> box default -> restart).
+PORT=8201
+rm -f "$runtime"/serve-*.lock   # no lock from another group may answer for this port
+live_up "$LIVE_MODEL" 8201
+seed_models_json
+out=$(run)
+verbs | grep -q '^restart ' && bad "restarted :8201 onto the box default (read the wrong lock?): $(verbs | tr '\n' ';')" \
+                            || ok "no restart on :8201 (the resident model was read from serve-8201.lock)"
+[ "$(row_id)" = "$LIVE_MODEL" ] && ok "row names :8201's resident model" \
+                                || bad "row id is $(row_id), expected $LIVE_MODEL"
+rm -f "$(lock_path 8201)"
+PORT=8100
+
+echo
 echo "== extra arguments still go to pi, untouched =="
 no_live
 run --continue --mode json >/dev/null

@@ -121,11 +121,32 @@ for su_arg in "$@"; do
     esac
 done
 
-# Which model the running engine actually holds, "" when nothing is up. Read
+# Where splash-ctl lives, resolved once, before anything asks the engine: the
+# reader below needs it to resolve the key, and it is derived from $0 alone.
+SPLASH_CTL_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+
+# Which model the running engine actually holds, "" when nothing answers. Read
 # before MODEL is resolved (step 2 asks it) and again after `up`.
+#
+# The lock is the offline hint; /status is the answer, and it is used when the
+# lock is missing, unreadable, or malformed. That fallback is not a nicety:
+# readiness is decided by `curl /ready`, NOT by the lock, so a live engine with
+# no lock would read as "nothing is running", resolve the box default, and get
+# restarted onto it — the accident this step exists to prevent. The engine
+# answers for its own model.
 live_model() {
-    python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("model",""))' \
-        "$HOME/Library/Application Support/Splash/runtime/serve-${PORT}.lock" 2>/dev/null
+    lm=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("model",""))' \
+        "$HOME/Library/Application Support/Splash/runtime/serve-${PORT}.lock" 2>/dev/null)
+    [ -n "$lm" ] || lm=$(live_model_status)
+    printf '%s\n' "$lm"
+}
+
+# `key --show` is the non-minting form: a reader of the model must never be the
+# thing that creates a secret.
+live_model_status() {
+    curl -sf -m 5 -H "Authorization: Bearer $("$SPLASH_CTL_DIR/splash-ctl" key --show "$PORT" 2>/dev/null)" \
+        "http://127.0.0.1:$PORT/status" 2>/dev/null \
+        | python3 -c 'import json,sys; d = json.load(sys.stdin); print((d.get("instance") or {}).get("model", ""))' 2>/dev/null
 }
 
 # Per-box model menu. Hardware differs per box, so the menu lives OUTSIDE
@@ -228,7 +249,6 @@ fi
 
 PI_PROVIDER_NAME="${PI_PROVIDER_NAME:-Splash}"
 
-SPLASH_CTL_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 MODELS_JSON="${PI_CODING_AGENT_DIR:-$HOME/.pi/agent}/models.json"
 
 # Make sure a per-port server key EXISTS on this box. This is the minting form;
@@ -348,10 +368,12 @@ PYEOF
 "$SPLASH_CTL_DIR/splash-ctl" up "$PORT"
 
 # up no-ops on a ready server; if that one was started for another model,
-# bring it over to $MODEL (the runtime lock records which one it serves). That
-# switch only happens on a request that named a model: step 0's resolution keeps
-# a resident model when MODEL was unset, so an unattended launch cannot restart
-# an engine by accident.
+# bring it over to $MODEL (the runtime lock records which one it serves, and
+# /status answers when the lock cannot be read). That switch only happens on a
+# request that named a model: step 0's resolution keeps a resident model when
+# MODEL was unset, so an unattended launch does not restart an engine by
+# accident — where "resident" means what the lock or the engine reports, and
+# both are silent only when nothing is answering on $PORT.
 if [ "$(live_model)" != "$MODEL" ]; then
     echo "splash-up: :$PORT serves '$(live_model)'; restarting with $MODEL"
     "$SPLASH_CTL_DIR/splash-ctl" restart "$PORT" || die "server restart failed"
