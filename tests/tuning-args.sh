@@ -114,6 +114,22 @@ refused() {
 tune_file()  { printf '%s\n' "$1" >"$t/tune.local"; }
 no_tune_file() { rm -f "$t/tune.local"; }
 
+# run_copy <ENV assignments> — the same fixture run against a COPY of the script
+# placed in the fixture bin, so the script's own DEFAULT tune.local path lands
+# inside the fixture. Needed for the escape hatch: the bug was that `TUNE_LOCAL=`
+# refilled the default, and next to the real script that default is the
+# developer's own tune.local — valid, harmless, and indistinguishable from the
+# file being ignored. Only a broken file at the DEFAULT path can fail the bug.
+run_copy() {
+    rm -f "$t/argv" "$t/err" "$t/rc"
+    ( cd "$t" && export HOME="$t/home" PATH="$t/bin:$PATH"
+      env SPLASH_CMD=fake-modern MODEL=owner/model \
+          PERSISTENT_CACHE= MAX_CACHE_DISK= PLE_MEMORY= ACTIVATIONS= VERIFY_ROWS= \
+          $1 sh "$t/bin/splash-ctl" up "$PORT" >"$t/out" 2>"$t/err"
+      echo "$?" >"$t/rc" )
+    [ -f "$t/argv" ] && tr '\n' '|' <"$t/argv"
+}
+
 has()  { case "|$1|" in *"|$2|"*) return 0 ;; esac; return 1; }
 pair() { case "|$1|" in *"|$2|$3|"*) return 0 ;; esac; return 1; }
 
@@ -259,13 +275,40 @@ case "$o" in
 esac
 
 echo "== TUNE_LOCAL= is the escape the refusal offers, so it must actually work =="
+# The named-path case: TUNE_LOCAL pointed at a broken file, then at nothing.
 a=$(mkargs fake-modern "TUNE_LOCAL= PLE_MEMORY=4G")
 [ -n "$a" ] && ok "TUNE_LOCAL= ignores a broken file and starts anyway" || bad "TUNE_LOCAL= did not disable the file: $(cat "$t/err")"
 pair "$a" --ple-memory 4G && ok "...and the environment is back in charge of the knobs" || bad "argv: $a"
 grep -q "is not a tuning knob" "$t/err" && bad "the disabled file was still read: $(cat "$t/err")" || ok "...and the file is not read at all"
 o=$( cd "$t" && export HOME="$t/home"
      env TUNE_LOCAL= sh "$ctl" tuning 2>"$t/terr" )
-grep -q "disabled" "$t/terr" && ok "tuning says the file is disabled, not that it is missing" || bad "stderr: $(cat "$t/terr")"
+grep -q "disabled" "$t/terr" \
+    && ok "tuning says the file is disabled, not that it is missing (of these four, the only one whose outcome differs on the broken code)" \
+    || bad "stderr: $(cat "$t/terr")"
+
+# The default-path case, which is what actually broke. A copy of the script runs
+# with a broken tune.local planted beside it, so the DEFAULT path is the broken
+# file. The first line is the premise: if the default does not refuse here, the
+# assertions after it cannot fail and prove nothing.
+cp "$ctl" "$t/bin/splash-ctl"
+printf 'this is not a knob at all\nPLE_MEMORY=4G\n' >"$t/bin/tune.local"
+a=$(run_copy "")
+[ -z "$a" ] && ok "premise: the DEFAULT path is the broken file here, so the escape can be falsified" || bad "the default path did not refuse — the two lines below would prove nothing: $a"
+refused "the default tune.local refusing the start"
+a=$(run_copy "TUNE_LOCAL= PLE_MEMORY=8G")
+[ -n "$a" ] && ok "TUNE_LOCAL= starts anyway against a broken DEFAULT file (this is the assertion the bug fails)" || bad "TUNE_LOCAL= did not disable the default file: $(cat "$t/err")"
+pair "$a" --ple-memory 8G && ok "...and the exported value is what the engine gets" || bad "argv: $a"
+grep -q "tune.local:1:" "$t/err" && bad "the default file was still read: $(cat "$t/err")" || ok "...and the default file is not read at all"
+rm -f "$t/bin/splash-ctl" "$t/bin/tune.local"
+
+echo "== a path that exists but is not a file is said as what it is =="
+mkdir -p "$t/notafile"
+o=$( cd "$t" && export HOME="$t/home"
+     env TUNE_LOCAL="$t/notafile" sh "$ctl" tuning 2>"$t/terr" )
+grep -q "not a regular file" "$t/terr" \
+    && ok "tuning: a directory is reported as not a regular file" || bad "stderr: $(cat "$t/terr")"
+grep -q "does not exist" "$t/terr" && bad "tuning contradicts itself about a path that exists: $(cat "$t/terr")" || ok "...and does not also claim the path is missing"
+no_tune_file
 
 echo "== a file that is there but cannot be read is not an empty file =="
 tune_file "PLE_MEMORY=4G"

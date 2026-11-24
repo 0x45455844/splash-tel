@@ -831,6 +831,10 @@ do_tuning() {
         echo "file   disabled (TUNE_LOCAL is empty)" >&2
     elif [ -f "$TUNE_LOCAL" ]; then
         echo "file   $TUNE_LOCAL ($TUNE_LOCAL_LINES value line(s) applied, $TUNE_LOCAL_BAD ignored)" >&2
+    elif [ -e "$TUNE_LOCAL" ]; then
+        # Exists, is not a regular file: the same statement apply_tune_local made
+        # two lines up. Saying "does not exist" here would contradict it.
+        echo "file   $TUNE_LOCAL exists but is not a regular file; nothing was read from it" >&2
     else
         echo "file   none ($TUNE_LOCAL does not exist)" >&2
     fi
