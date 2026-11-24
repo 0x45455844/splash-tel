@@ -86,8 +86,9 @@ PORT="${PORT:-8100}"
 # performed the whole launch instead. Help is read first and returns first.
 usage() {
     cat <<'EOF'
-splash-up — make sure the Splash server is up on $PORT, point pi's models.json
-row for this box at what it serves, then exec pi on it.
+splash-up — make sure the Splash server is up on the port you ask for (`PORT`,
+default 8100), point pi's models.json row for this box at what it serves, then
+exec pi on it.
 
   splash-up              no tty: this box's default model (first models.list
                          entry); on a terminal: the menu, or paste an id
@@ -99,7 +100,7 @@ row for this box at what it serves, then exec pi on it.
 Configuration is by environment, not by flag:
   MODEL          what to serve. Unset on a terminal -> the menu; unset with no
                  menu -> the stock default; unset while the engine is ALREADY UP
-                 -> what it resident (a launch that names no model does not get
+                 -> what is resident (a launch that names no model does not get
                  to restart a running one)
   MODEL_LIST     this box's menu file (default <repo checkout>/models.list)
   MODEL_DIR      serve MODEL from local weights instead of the Hub; the per-box

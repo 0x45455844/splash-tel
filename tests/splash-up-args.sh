@@ -56,7 +56,8 @@ case "$1" in
         # "is the lock there?" would start a second engine in the fixture where
         # the real one would no-op, and the restart this test looks for would
         # never appear.
-        if [ ! -f "$lock" ] && [ -z "${FAKE_STATUS_MODEL:-}" ]; then
+        if [ ! -f "$lock" ] \
+           && { [ -z "${FAKE_STATUS_MODEL:-}" ] || [ "${FAKE_STATUS_PORT:-}" != "${PORT:-8100}" ]; }; then
             printf '{"pid": 4242, "model": "%s", "port": %s}\n' "${MODEL:-}" "${PORT:-8100}" >"$lock"
         fi
         exit 0 ;;
@@ -76,13 +77,22 @@ cat >"$box/bin/curl" <<'EOF'
 # that combination restarts a live engine unless live_model falls back to
 # /status — and a fixture whose "is it up?" is "is the lock there?" cannot see it.
 printf '%s\n' "$*" >>"${CURL_LOG:-/dev/null}"
-for a in "$@"; do
-    case "$a" in
-        */status) printf '{"instance": {"model": "%s"}}\n' "${FAKE_STATUS_MODEL:-}"
-                  exit 0 ;;
-        */ready)  printf 'ok\n'; exit 0 ;;
-    esac
-done
+# Port-aware, and that is the point: an engine answers on ITS port, so a fake
+# that answers /status for any port lets a fallback that hardcoded 8100 pass
+# every assertion — and on a real second port that fallback would read another
+# engine's model and restart this one onto it. Only FAKE_STATUS_PORT answers.
+url=""
+for a in "$@"; do case "$a" in http*) url="$a";; esac; done
+port=${url##*:}; port=${port%%/*}; port=${port%%/v1*}
+case "$url" in
+    */status|*/ready)
+        [ "${FAKE_STATUS_MODEL:-}" ] && [ "$port" = "${FAKE_STATUS_PORT:-}" ] || exit 22
+        case "$url" in
+            */status) printf '{"instance": {"model": "%s"}}\n' "$FAKE_STATUS_MODEL" ;;
+            *)        printf 'ok\n' ;;
+        esac
+        exit 0 ;;
+esac
 exit 0
 EOF
 cat >"$box/bin/pi" <<'EOF'
@@ -123,6 +133,7 @@ run() {
         PORT="$PORT" \
         ${MODEL:+MODEL="$MODEL"} \
         ${FAKE_STATUS_MODEL:+FAKE_STATUS_MODEL="$FAKE_STATUS_MODEL"} \
+        ${FAKE_STATUS_PORT:+FAKE_STATUS_PORT="$FAKE_STATUS_PORT"} \
         ${FAKE_RESTART_MODEL:+FAKE_RESTART_MODEL="$FAKE_RESTART_MODEL"} \
         sh "$box/bin/splash-up" "$@" </dev/null 2>&1
 }
@@ -195,7 +206,7 @@ echo "== an engine that ANSWERS with no lock keeps its model =="
 # engine onto it, which is the accident this whole change exists to prevent.
 no_live
 seed_models_json
-out=$(export FAKE_STATUS_MODEL="$LIVE_MODEL"; run)
+out=$(export FAKE_STATUS_MODEL="$LIVE_MODEL" FAKE_STATUS_PORT="$PORT"; run)
 case "$out" in *"keeping it"*) ok "the engine answered for itself: it is kept";; *) bad "silent about a live engine: $out";; esac
 verbs | grep -q '^restart ' && bad "RESTARTED a live engine because a lock file was missing: $(verbs | tr '\n' ';')" \
                             || ok "no restart verb with the lock gone and /status answering"
@@ -231,6 +242,37 @@ rm -f "$(lock_path 8201)"
 PORT=8100
 
 echo
+echo "== the /status fallback asks ITS port, not 8100 =="
+# The fallback is new code and its port was unfenced: hardcoding 8100 into the
+# `key --show` argument and the /status URL passed every assertion, because the
+# only no-lock group ran on 8100 and the fake answered any port. On a real
+# second port that mutation reads ANOTHER engine's model and restarts this one
+# onto it — F1's accident, off the default port.
+PORT=8201
+rm -f "$runtime"/serve-*.lock
+seed_models_json
+out=$(export FAKE_STATUS_MODEL="$LIVE_MODEL" FAKE_STATUS_PORT=8201; run)
+case "$out" in *"keeping it"*) ok ":8201 with no lock read its own /status";; *) bad "silent about live :8201: $out";; esac
+verbs | grep -q '^restart ' && bad "restarted :8201 using another port's answer: $(verbs | tr '\n' ';')" \
+                            || ok "no restart verb on :8201, lockless"
+[ "$(row_id)" = "$LIVE_MODEL" ] && ok "row names what :8201 reported" \
+                                || bad "row id is $(row_id), expected $LIVE_MODEL"
+rm -f "$runtime"/serve-*.lock
+
+echo "== another port's engine is not THIS port's engine =="
+# :8100 answers, :8201 is asked for and nothing is there: the launch must start
+# :8201 on the box default, and must not read 8100's model into 8201's row.
+PORT=8201
+seed_models_json
+out=$(export FAKE_STATUS_MODEL="$LIVE_MODEL" FAKE_STATUS_PORT=8100; run)
+verbs | grep -q '^up ' && ok "nothing answering on :8201, so the server was started" \
+                       || bad "no up verb: $(verbs | tr '\n' ';')"
+verbs | grep -q '^restart ' && bad "restarted a port that was not answering: $(verbs | tr '\n' ';')" \
+                            || ok "no restart verb on a port that was not answering"
+[ "$(row_id)" = "$BOX_DEFAULT" ] && ok "the row names the box default, not :8100's resident model" \
+                                || bad "row id is $(row_id) — another port's model leaked into this port's row"
+PORT=8100
+
 echo "== extra arguments still go to pi, untouched =="
 no_live
 run --continue --mode json >/dev/null
