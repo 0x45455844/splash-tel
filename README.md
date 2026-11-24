@@ -86,8 +86,8 @@ model is not a switch request). `-h`/`--help` prints usage, touches nothing.
 At the prompt, paste any HF id.
 
 An id can also be served from weights this box already holds: `models.local`
-(gitignored, beside `models.list`) maps them to a directory — format in the
-`MODEL_DIR` row below.
+(gitignored, beside `models.list`) maps them to a directory — format in
+`splash-ctl help`.
 
 The first `up` downloads the model + DFlash 2 draft and can take a while;
 `splash-ctl up` waits up to 15 minutes. The server outlives the terminal
@@ -99,7 +99,7 @@ that started it — manage it with `splash-ctl`, not the terminal.
 | --- | --- | --- |
 | `MODEL` | `splash-up`: resident model if the engine is up, else first `models.list` entry, else stock · `splash-ctl`: last served model, else first entry, else stock | HF repo id `owner/repo[:variant]` |
 | `MODEL_LIST` | `<repo checkout>/models.list` | per-box model menu file (gitignored; format above) |
-| `MODEL_DIR` / `MODEL_LOCAL` / `MMPROJ` | — · `<repo checkout>/models.local` · — | serve an id from weights already on disk, with the vision projector of a GGUF: one entry per line `owner/repo[:variant] -> /abs/dir [+mmproj=/abs/file]` (gitignored, `~` expanded, `#` comments); without a projector a GGUF served from a directory is text only. `splash-ctl model` prints what would start, from where, with what projector |
+| `MODEL_DIR` / `MODEL_LOCAL` / `MMPROJ` | — · `<repo checkout>/models.local` · — | serve an id from weights this box already holds, projector and all — one entry per line, format in `splash-ctl help` (it is the same text the script enforces). Without a projector a GGUF served from a directory is text only. `splash-ctl model` prints what would start, from where, with what projector |
 | `PORT` | 8100 | server port |
 | `HOST` | 0.0.0.0 | bind address; `127.0.0.1` keeps the server local-only |
 | `ALLOWED_HOSTS` | — | space-separated extra Host names to accept (`--allowed-host`), e.g. the tailscale node name; not needed for IP clients |
@@ -163,9 +163,8 @@ mirror that reuses it is 401 on every poll. The page port defaults to *server*
 port + 101 rather than +1 for the same reason — +1 is the port this box's own
 webui already holds.
 
-Under the hood a mirror is plain `splash-webui --server-host IP --webui-port N
---key-file PATH`; `splash-mirror` only manages the pid, the log, and the flag
-plumbing, and adopts a mirror you started by hand because the port listener is
+A mirror is `splash-webui` plus a pid and a log (its flags: `splash-mirror
+--help`); it **adopts** one you started by hand, because the port listener is
 the ground truth. It is **not** a LaunchAgent: a mirror is something you look
 at, so it does not survive logout or reboot.
 
