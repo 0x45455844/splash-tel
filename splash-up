@@ -309,7 +309,7 @@ if [ -n "$CTX_TOKENS" ]; then
         echo "splash-up: live context is ${live} tokens, requested $MAX_CONTEXT ($CTX_TOKENS); restarting server"
         "$SPLASH_CTL_DIR/splash-ctl" restart "$PORT" || die "server restart failed"
         live="$(live_ctx)"
-        [ "$live" = "$CTX_TOKENS" ] || die "context is ${live:-?} after restart (server log: $HOME/Library/Logs/splash/serve-${PORT}.log); expected $CTX_TOKENS"
+        [ "$live" = "$CTX_TOKENS" ] || die "context is ${live:-?} after restart (server log: $HOME/Library/Logs/splash/serve-${PORT}.log); expected $CTX_TOKENS — if tune.local next to splash-ctl pins MAX_CONTEXT, the file wins over CTX=/MAX_CONTEXT exported here: 'splash-ctl tuning' prints what this box actually starts with"
     fi
 fi
 

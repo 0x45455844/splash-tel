@@ -257,6 +257,30 @@ case "$o" in
     *"not running"*) [ $rc -eq 0 ] && ok "a broken file never blocks stop: the port stays freeable" || bad "stop rc=$rc: $o" ;;
     *) bad "stop with a broken value file: rc=$rc $o" ;;
 esac
+
+echo "== TUNE_LOCAL= is the escape the refusal offers, so it must actually work =="
+a=$(mkargs fake-modern "TUNE_LOCAL= PLE_MEMORY=4G")
+[ -n "$a" ] && ok "TUNE_LOCAL= ignores a broken file and starts anyway" || bad "TUNE_LOCAL= did not disable the file: $(cat "$t/err")"
+pair "$a" --ple-memory 4G && ok "...and the environment is back in charge of the knobs" || bad "argv: $a"
+grep -q "is not a tuning knob" "$t/err" && bad "the disabled file was still read: $(cat "$t/err")" || ok "...and the file is not read at all"
+o=$( cd "$t" && export HOME="$t/home"
+     env TUNE_LOCAL= sh "$ctl" tuning 2>"$t/terr" )
+grep -q "disabled" "$t/terr" && ok "tuning says the file is disabled, not that it is missing" || bad "stderr: $(cat "$t/terr")"
+
+echo "== a file that is there but cannot be read is not an empty file =="
+tune_file "PLE_MEMORY=4G"
+chmod 000 "$t/tune.local"
+if [ -r "$t/tune.local" ]; then
+    ok "unreadable-file case skipped: this user reads any mode (running as root?)"
+    chmod 644 "$t/tune.local"
+else
+    a=$(mkargs fake-modern "")
+    [ -z "$a" ] && ok "an unreadable tune.local never starts the engine" || bad "started while the file went unread: $a"
+    refused "a value file that cannot be read"
+    grep -q "cannot be read" "$t/err" \
+        && ok "and says it could not read it, not that it held nothing" || bad "message: $(cat "$t/err")"
+    chmod 644 "$t/tune.local"
+fi
 no_tune_file
 
 echo "== tuning: what this box runs, printed =="
