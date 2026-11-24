@@ -65,17 +65,21 @@ printf '#!/bin/sh\nexit 0\n' >"$t/bin/splash-webui"
 chmod +x "$t/bin/fake-modern" "$t/bin/fake-bare" "$t/bin/splash-webui"
 
 # mkargs <engine> <ENV=val...> — run `up`, echo the argv the engine saw (empty
-# = it never started), and leave the stderr of that run in $t/err. The five
-# knobs are blanked FIRST so a value left in the developer's own shell cannot
-# impersonate the fixture; the caller's assignments come after and win.
+# = it never started), leave the stderr of that run in $t/err and its EXIT CODE
+# in $t/rc (an assertion on "the engine never started" passes for a script that
+# refused and exited 0, which is exactly what a caller's `&&` would walk past).
+# The five knobs are blanked FIRST so a value left in the developer's own shell
+# cannot impersonate the fixture; the caller's assignments come after and win.
 mkargs() {
-    rm -f "$t/argv" "$t/err"
+    rm -f "$t/argv" "$t/err" "$t/rc"
     ( cd "$t" && export HOME="$t/home" PATH="$t/bin:$PATH"
       env SPLASH_CMD="$1" MODEL=owner/model \
           PERSISTENT_CACHE= MAX_CACHE_DISK= PLE_MEMORY= ACTIVATIONS= VERIFY_ROWS= \
-          $2 sh "$ctl" up "$PORT" >"$t/out" 2>"$t/err" )
+          $2 sh "$ctl" up "$PORT" >"$t/out" 2>"$t/err"
+      echo "$?" >"$t/rc" )
     [ -f "$t/argv" ] && tr '\n' '|' <"$t/argv"
 }
+rc() { cat "$t/rc" 2>/dev/null || echo missing; }
 
 has()  { case "|$1|" in *"|$2|"*) return 0 ;; esac; return 1; }
 pair() { case "|$1|" in *"|$2|$3|"*) return 0 ;; esac; return 1; }
@@ -104,14 +108,25 @@ pair "$a" --verify-rows all && ok "VERIFY_ROWS reaches the engine whole" || bad 
 echo "== a boolean typo is an error, not a silent off =="
 a=$(mkargs fake-modern "PERSISTENT_CACHE=yes")
 [ -z "$a" ] && ok "PERSISTENT_CACHE=yes never starts the engine" || bad "started with a typo'd boolean: $a"
+[ "$(rc)" != 0 ] && ok "and exits non-zero, so a caller's && stops here" || bad "exit code $(rc) on a rejected value"
 grep -q "PERSISTENT_CACHE must be 0 or 1" "$t/err" \
     && ok "and says which var and what it takes" || bad "message: $(cat "$t/err")"
 
 echo "== the pair the engine refuses is refused here first =="
 a=$(mkargs fake-modern "PERSISTENT_CACHE=1 MAX_CACHE_DISK=0")
 [ -z "$a" ] && ok "persistent cache + zero quota never reaches the engine" || bad "started the refused pair: $a"
+[ "$(rc)" != 0 ] && ok "and exits non-zero, so a caller's && stops here" || bad "exit code $(rc) on the refused pair"
 grep -q "non-zero MAX_CACHE_DISK" "$t/err" \
     && ok "the refusal says why (and what to change)" || bad "message: $(cat "$t/err")"
+# only the spelling `0` is measured against the engine, so the check must not be
+# the one spelling that was tried: every size with no non-zero digit is zero
+for z in 00 0G 0M; do
+    a=$(mkargs fake-modern "PERSISTENT_CACHE=1 MAX_CACHE_DISK=$z")
+    [ -z "$a" ] && ok "MAX_CACHE_DISK=$z refused too (a zero is a zero)" || bad "$z reached the engine: $a"
+done
+a=$(mkargs fake-modern "PERSISTENT_CACHE=1 MAX_CACHE_DISK=128G")
+pair "$a" --max-cache-disk 128G && has "$a" "--persistent-cache" \
+    && ok "a real quota is NOT caught by the widened check" || bad "over-broad refusal: $a"
 a=$(mkargs fake-modern "PERSISTENT_CACHE=0 MAX_CACHE_DISK=0")
 pair "$a" --max-cache-disk 0 && ok "MAX_CACHE_DISK=0 alone is still the engine's to honour" || bad "argv: $a"
 

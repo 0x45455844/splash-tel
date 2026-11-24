@@ -95,9 +95,10 @@
 #                    namespace digests the weights manifest, the KV and state
 #                    layouts and the cache format, so no model reads another's
 #                    cache. Off, the cache lives in $TMPDIR, which macOS reaps
-#                    in 3 days, so every restart starts cold. Needs a non-zero
-#                    MAX_CACHE_DISK (the engine refuses the pair). Anything but
-#                    0 or 1 is an error, never a silent off.
+#                    in 3 days, so every restart starts cold. Refused together
+#                    with a zero MAX_CACHE_DISK (the engine refuses that pair);
+#                    unset is fine. Anything but 0 or 1 is an error, never a
+#                    silent off.
 #   MAX_CACHE_DISK   SSD quota for cached KV pages and states, e.g. 128G
 #                    (splash serve --max-cache-disk; 0 disables the SSD cache).
 #                    Unset = engine auto: a quarter of the volume's free space,
@@ -514,16 +515,23 @@ engine_supports() {
 #
 #   The engine refuses --persistent-cache together with --max-cache-disk 0
 #   (measured on 1.7.2): a cache meant to outlive the restart needs a quota to
-#   live in. Said here instead of as an engine startup failure in the log.
+#   live in. Said here instead of as an engine startup failure in the log. Only
+#   the spelling `0` is measured, so every spelling of zero is refused rather
+#   than only the one that was tried: keep the digits of the size and reject the
+#   ones with no non-zero digit in them (0, 00, 0G, 0M — and a bare `-`, which
+#   has no digits at all and is not a size either).
 tune_check() {
     case "$PERSISTENT_CACHE" in
         0|1) ;;
         *) echo "splash-ctl: PERSISTENT_CACHE must be 0 or 1 (got '$PERSISTENT_CACHE'); 1 keeps the SSD cache across restarts, 0 lets the engine default stand" >&2
            return 1 ;;
     esac
-    if [ "$PERSISTENT_CACHE" = "1" ] && [ "$MAX_CACHE_DISK" = "0" ]; then
-        echo "splash-ctl: PERSISTENT_CACHE=1 needs a non-zero MAX_CACHE_DISK — 0 disables the SSD cache a persistent cache is made of, and the engine refuses the pair. Set PERSISTENT_CACHE=0, or unset MAX_CACHE_DISK to let the engine pick." >&2
-        return 1
+    if [ "$PERSISTENT_CACHE" = "1" ] && [ -n "$MAX_CACHE_DISK" ]; then
+        case $(printf '%s' "$MAX_CACHE_DISK" | tr -cd '0-9') in
+            *[1-9]*) ;;
+            *) echo "splash-ctl: PERSISTENT_CACHE=1 needs a non-zero MAX_CACHE_DISK — zero disables the SSD cache a persistent cache is made of, and the engine refuses the pair. Set PERSISTENT_CACHE=0, or unset MAX_CACHE_DISK to let the engine pick (got '$MAX_CACHE_DISK')." >&2
+               return 1 ;;
+        esac
     fi
     return 0
 }

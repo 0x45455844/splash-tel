@@ -110,7 +110,7 @@ that started it — manage it with `splash-ctl`, not the terminal.
 | `IDLE_RELEASE` | engine default | e.g. `30m` |
 | `KV_FORMAT` | engine default | `int8` \| `bf16` |
 | `REASONING_EFFORT` | engine default | `none`…`max` |
-| `PERSISTENT_CACHE` | 0 | `1` keeps the SSD cache across restarts of the same model; off it lives in `$TMPDIR` and macOS reaps it in 3 days. Needs `MAX_CACHE_DISK` non-zero; `0`/`1` only |
+| `PERSISTENT_CACHE` | 0 | `1` keeps the SSD cache across restarts of the same model; off it lives in `$TMPDIR` and macOS reaps it in 3 days. Refused with `MAX_CACHE_DISK` at zero (the engine refuses that pair), unset is fine; `0`/`1` only |
 | `MAX_CACHE_DISK` | engine `auto` (≤32G) | SSD quota for cached KV pages and states, e.g. `128G`; `0` disables. One quota covers every model, so the `auto` cap is what makes two models evict each other |
 | `PLE_MEMORY` | engine `auto` | RAM row cache of the PLE n-gram table of a Flash-Next GGUF, e.g. `4G`; the rest streams from the SSD |
 | `ACTIVATIONS` | engine `auto` | `auto` = 8-bit activations where the GPU doubles that (M5+); `bf16` for evaluations and bf16 parity. Not in `/status` |
