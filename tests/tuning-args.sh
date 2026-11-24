@@ -312,22 +312,26 @@ grep -q "tune.local.off" "$t/err" && bad "the refusal named tune.local.off — a
 # committed" is only true until a `git add -A` sweeps the moved-aside one in.
 # Checked against the repo's own patterns, without creating anything there.
 if git -C "$repo" rev-parse --git-dir >/dev/null 2>&1; then
-    git -C "$repo" check-ignore -q "$repo/tune.local.off" \
-        && ok "and the escape's tune.local.off is gitignored — a moved-aside file is still a value file" \
-        || bad "tune.local.off is NOT ignored: the escape leaks this box's values into the next 'git add -A'"
+    # -v and the SOURCE column, not just an exit code: check-ignore also consults
+    # .git/info/exclude and the global/system ignores, and a name covered THERE
+    # would pass this test while a fresh clone still leaks on `git add -A`.
+    git -C "$repo" check-ignore -v "$repo/tune.local.off" 2>/dev/null | grep -q '^\.gitignore:' \
+        && ok "and the escape's tune.local.off is ignored BY .gitignore (not by some local exclude)" \
+        || bad "tune.local.off is not ignored by the repo's own .gitignore: the escape leaks this box's values into the next 'git add -A'"
 else
     ok "ignore check skipped: the checkout is not a git repo here"
 fi
 mv "$t/bin/tune.local.off" "$t/bin/tune.local"
 
-echo "== there is no path override: TUNE_LOCAL in the environment is inert =="
-# Pinning a deletion: the knob was cut because one name next to the script is
-# one thing to look at, and an escape that cannot be misspelled. A planted file
-# at the default path must still win over any TUNE_LOCAL the shell exports.
+echo "== there is no path override: TUNE_LOCAL / TUNE_FILE in the environment are inert =="
+# Pinning a deletion, under BOTH names: the knob was cut because one name next to
+# the script is one thing to look at, and an escape that cannot be misspelled. The
+# current internal name (TUNE_FILE) is pinned too, or someone could re-invent the
+# knob under it and every assertion here would still pass.
 tune_file "PLE_MEMORY=4G"
 printf 'PLE_MEMORY=99G\n' >"$t/elsewhere.local"
-a=$(mkargs fake-modern "TUNE_LOCAL=$t/elsewhere.local")
-pair "$a" --ple-memory 4G && ok "the file next to the script is what runs, whatever TUNE_LOCAL says" || bad "argv: $a (99G would mean the env path was honoured)"
+a=$(mkargs fake-modern "TUNE_LOCAL=$t/elsewhere.local TUNE_FILE=$t/elsewhere.local")
+pair "$a" --ple-memory 4G && ok "the file next to the script is what runs, whatever TUNE_LOCAL or TUNE_FILE says" || bad "argv: $a (99G would mean an env path was honoured)"
 rm -f "$t/elsewhere.local"
 no_tune_file
 
