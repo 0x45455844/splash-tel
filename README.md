@@ -78,14 +78,16 @@ the documented extension point if this Mac ever gains a second account.
 box's **local menu** — `models.list`, next to the scripts in the repo checkout
 and **gitignored**: hardware differs per box, so the menu does too. One entry
 per line, `owner/repo[:variant] | label`; blank/`#` lines are comments and the
-**first entry is the box default**. Set `MODEL_LIST` to point at another file.
-With no list (fresh clone) or no tty, the fallback is
-`unsloth/Qwen3.8-27B-GGUF:UD-Q6_K_XL` (stock) — first start just pulls and
-runs. At the prompt you can also paste any HF id.
+**first entry is the box default**.
+With no list (fresh clone) and no tty, the fallback is
+`unsloth/Qwen3.8-27B-GGUF:UD-Q6_K_XL` (stock) — first start pulls and runs. With the engine **already up** and no `MODEL`, an unattended `splash-up`
+keeps the resident model rather than restarting onto the default (an unnamed
+model is not a switch request). `-h`/`--help` prints usage, touches nothing.
+At the prompt, paste any HF id.
 
 An id can also be served from weights this box already holds: `models.local`
 (gitignored, beside `models.list`) maps them to a directory — format in the
-`MODEL_DIR` row below. `MODEL_DIR` / `MMPROJ` override one entry for one start.
+`MODEL_DIR` row below.
 
 The first `up` downloads the model + DFlash 2 draft and can take a while;
 `splash-ctl up` waits up to 15 minutes. The server outlives the terminal
@@ -95,7 +97,7 @@ that started it — manage it with `splash-ctl`, not the terminal.
 
 | Var | Default here | Meaning |
 | --- | --- | --- |
-| `MODEL` | `splash-up`: first `models.list` entry · `splash-ctl`: last served model, else first entry, else stock | HF repo id `owner/repo[:variant]`; on a tty the `splash-up` picker lists `models.list` |
+| `MODEL` | `splash-up`: resident model if the engine is up, else first `models.list` entry, else stock · `splash-ctl`: last served model, else first entry, else stock | HF repo id `owner/repo[:variant]` |
 | `MODEL_LIST` | `<repo checkout>/models.list` | per-box model menu file (gitignored; format above) |
 | `MODEL_DIR` / `MODEL_LOCAL` / `MMPROJ` | — · `<repo checkout>/models.local` · — | serve an id from weights already on disk, with the vision projector of a GGUF: one entry per line `owner/repo[:variant] -> /abs/dir [+mmproj=/abs/file]` (gitignored, `~` expanded, `#` comments); without a projector a GGUF served from a directory is text only. `splash-ctl model` prints what would start, from where, with what projector |
 | `PORT` | 8100 | server port |
@@ -129,13 +131,11 @@ key, so tailnet exposure is safe:
 splash-ctl key               # the key the client must send (bearer token)
 ```
 
-On the other Mac, point whatever client you use (e.g. pi's `models.json`
-provider `baseUrl` + `apiKey`) at `http://100.90.65.49:8100/v1` with that
-key (this host's tailnet name: `dykzei-macbook-23`). If the
+On the other Mac, point whatever client you use at `http://100.90.65.49:8100/v1`
+with that key (this host's tailnet name: `dykzei-macbook-23`). If the
 client connects by tailscale **name** instead of IP, allow that name here
 first: `ALLOWED_HOSTS=dykzei-macbook-23 splash-up`. To go local
-again: `HOST=127.0.0.1 splash-ctl up`. The webui telemetry page always
-stays bound to 127.0.0.1.
+again: `HOST=127.0.0.1 splash-ctl up`.
 
 ### Mirroring another box's telemetry page
 

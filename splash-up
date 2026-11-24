@@ -10,7 +10,10 @@
 #                    this box's models.list (next to these scripts,
 #                    gitignored — the menu is per-box; see MODEL_LIST),
 #                    or paste any owner/repo[:variant] id.
-#                    No list / no tty -> unsloth/Qwen3.8-27B-GGUF:UD-Q6_K_XL
+#                    No list / no tty -> stock Qwen3.8-27B, EXCEPT when the
+#                    engine is already up: then an unset MODEL means "keep what
+#                    is resident" (see step 2), because no model was asked for
+#                    and switching one is a restart.
 #   MODEL_LIST       path to this box's menu file,
 #                    default <repo checkout>/models.list
 #   MODEL_DIR        serve MODEL from this local directory instead of the Hub
@@ -53,6 +56,13 @@
 #
 # Extra arguments are passed to pi:  splash-up --continue
 #
+# -h / --help anywhere in the arguments print the usage summary and exit 0
+# WITHOUT TOUCHING ANYTHING: no key, no models.json write, no server verb. This
+# script's first act used to be destructive and its arguments were read last,
+# handed to pi, so `splash-up --help` rewrote this box's models.json row and
+# RESTARTED the engine before any help appeared (roadmap id SU1). For pi's own
+# help, run pi.
+#
 # NOTE: `splash pi` (the launcher's own client) rewrites the Splash provider
 # entry in models.json on every launch and drops samplingParams with it. Use
 # splash-up, or accept that your declared sampling is gone afterwards.
@@ -65,6 +75,58 @@ die() { echo "splash-up: $*" >&2; exit 1; }
 
 MODEL_STOCK="unsloth/Qwen3.8-27B-GGUF:UD-Q6_K_XL"
 PORT="${PORT:-8100}"
+
+# --- 0. Read the arguments BEFORE anything is touched ----------------------
+#
+# Everything below this point has side effects: `splash-ctl key` MINTS a key
+# file, the python writer re-points this box's models.json row, `up` starts a
+# server, and step 2 RESTARTS one when the resident model is not the resolved
+# one. None of that used to look at "$@" — the arguments were read once, at the
+# very end, and handed to pi. So a flag that meant "show me how to use this"
+# performed the whole launch instead. Help is read first and returns first.
+usage() {
+    cat <<'EOF'
+splash-up — make sure the Splash server is up on $PORT, point pi's models.json
+row for this box at what it serves, then exec pi on it.
+
+  splash-up              no tty: this box's default model (first models.list
+                         entry); on a terminal: the menu, or paste an id
+  splash-up <args...>    anything else goes to pi, unchanged — this script
+                         takes no flags of its own except the two below
+  -h, --help             this text, and NOTHING else: no key, no models.json
+                         write, no server verb
+
+Configuration is by environment, not by flag:
+  MODEL          what to serve. Unset on a terminal -> the menu; unset with no
+                 menu -> the stock default; unset while the engine is ALREADY UP
+                 -> what it resident (a launch that names no model does not get
+                 to restart a running one)
+  MODEL_LIST     this box's menu file (default <repo checkout>/models.list)
+  MODEL_DIR      serve MODEL from local weights instead of the Hub; the per-box
+                 map is models.local next to splash-ctl
+  MMPROJ         vision projector for those local weights
+  PORT           server port, default 8100
+  CTX | MAX_CONTEXT   context limit, e.g. 128K; a live server at another limit
+                 is restarted
+  THINKING       pi thinking level, default medium
+  PI_PROVIDER_NAME     models.json provider, default Splash
+  plus the server's tuning knobs, which belong in tune.local next to
+  splash-ctl — `splash-ctl tuning` prints what this box actually starts with.
+  Full text: the header of this script, and `splash-ctl help`.
+EOF
+}
+for su_arg in "$@"; do
+    case "$su_arg" in
+        -h|--help) usage; exit 0 ;;
+    esac
+done
+
+# Which model the running engine actually holds, "" when nothing is up. Read
+# before MODEL is resolved (step 2 asks it) and again after `up`.
+live_model() {
+    python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("model",""))' \
+        "$HOME/Library/Application Support/Splash/runtime/serve-${PORT}.lock" 2>/dev/null
+}
 
 # Per-box model menu. Hardware differs per box, so the menu lives OUTSIDE
 # git: models.list next to the scripts in the repo checkout. One entry per
@@ -127,7 +189,18 @@ if [ -z "${MODEL:-}" ]; then
                       [ -n "$MODEL" ] || die "no such choice: '$pick' (list has ${list_count:-0} entries; or paste an owner/repo[:variant] id)" ;;
         esac
     else
-        MODEL="$box_default"
+        # No tty: a script, an agent, CI. The box default is the right answer
+        # when nothing is running, and the wrong one when something is: an
+        # unnamed model is not a request to change what a live engine serves,
+        # and the change is a restart that drops the resident weights and every
+        # session using them. Keep what is resident and say what would change it.
+        live="$(live_model)"
+        if [ -n "$live" ]; then
+            MODEL="$live"
+            echo "splash-up: :$PORT is already up with $live and no MODEL was asked for; keeping it (MODEL=<id> splash-up, or the menu on a terminal, switches)"
+        else
+            MODEL="$box_default"
+        fi
     fi
 fi
 # splash-ctl reads MODEL from the environment (its own default otherwise); a
@@ -275,11 +348,10 @@ PYEOF
 "$SPLASH_CTL_DIR/splash-ctl" up "$PORT"
 
 # up no-ops on a ready server; if that one was started for another model,
-# bring it over to $MODEL (the runtime lock records which one it serves).
-live_model() {
-    python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("model",""))' \
-        "$HOME/Library/Application Support/Splash/runtime/serve-${PORT}.lock" 2>/dev/null
-}
+# bring it over to $MODEL (the runtime lock records which one it serves). That
+# switch only happens on a request that named a model: step 0's resolution keeps
+# a resident model when MODEL was unset, so an unattended launch cannot restart
+# an engine by accident.
 if [ "$(live_model)" != "$MODEL" ]; then
     echo "splash-up: :$PORT serves '$(live_model)'; restarting with $MODEL"
     "$SPLASH_CTL_DIR/splash-ctl" restart "$PORT" || die "server restart failed"
