@@ -90,6 +90,34 @@
 #   IDLE_RELEASE     e.g. 30m
 #   KV_FORMAT        e.g. int8|bf16
 #   REASONING_EFFORT none|minimal|low|medium|high|xhigh|max
+#   PERSISTENT_CACHE default 0; 1 keeps the SSD cache across restarts of the
+#                    SAME model (splash serve --persistent-cache) — its
+#                    namespace digests the weights manifest, the KV and state
+#                    layouts and the cache format, so no model reads another's
+#                    cache. Off, the cache lives in $TMPDIR, which macOS reaps
+#                    in 3 days, so every restart starts cold. Needs a non-zero
+#                    MAX_CACHE_DISK (the engine refuses the pair). Anything but
+#                    0 or 1 is an error, never a silent off.
+#   MAX_CACHE_DISK   SSD quota for cached KV pages and states, e.g. 128G
+#                    (splash serve --max-cache-disk; 0 disables the SSD cache).
+#                    Unset = engine auto: a quarter of the volume's free space,
+#                    at most 32G — and ONE quota covers every model, so 32G is
+#                    what makes two models evict each other.
+#   PLE_MEMORY       RAM row cache of the PLE n-gram table of a Flash-Next
+#                    GGUF, e.g. 4G (splash serve --ple-memory); the rest of the
+#                    table streams from the SSD. Unset = engine auto: at most
+#                    the rows of a 128K-token prompt, less where memory is
+#                    short. `off` loads the whole table, tens of GB.
+#   ACTIVATIONS      auto|bf16 (splash serve --activations): auto rounds
+#                    activations to 8 bits where the GPU multiplies them twice
+#                    as fast (M5 and later); bf16 keeps every activation bf16,
+#                    for evaluations and bf16 parity. A parity run wants a fresh
+#                    cache dir: the persistent cache keeps what an auto run
+#                    prefilled. Not visible in /status.
+#   VERIFY_ROWS      auto|all (splash serve --verify-rows): all verifies every
+#                    row of a draft's block, so greedy and seeded outputs repeat
+#                    run to run; auto is faster and lets them differ. Not
+#                    visible in /status.
 #
 # State lives in $HOME/Library/Logs/splash/ next to the server log:
 #   serve-<port>.log  server output (up writes it)
@@ -136,6 +164,11 @@ PREFILL_MODE="${PREFILL_MODE:-}"
 IDLE_RELEASE="${IDLE_RELEASE:-}"
 KV_FORMAT="${KV_FORMAT:-}"
 REASONING_EFFORT="${REASONING_EFFORT:-}"
+PERSISTENT_CACHE="${PERSISTENT_CACHE:-0}"
+MAX_CACHE_DISK="${MAX_CACHE_DISK:-}"
+PLE_MEMORY="${PLE_MEMORY:-}"
+ACTIVATIONS="${ACTIVATIONS:-}"
+VERIFY_ROWS="${VERIFY_ROWS:-}"
 
 usage() {
     # Line 2 to the first blank line = the whole header, so documenting a new
@@ -472,6 +505,29 @@ engine_supports() {
     "$engine" serve --help 2>&1 | grep -q -- "$1"
 }
 
+# Checks on the tuning values that CANNOT fail loudly on their own, run on the
+# start path before the engine is handed anything:
+#
+#   A boolean knob's typo is invisible. `PERSISTENT_CACHE=yes` would leave the
+#   flag unset, the cache in $TMPDIR, and every later byte of this script
+#   identical to "off" — so the value is pinned to 0|1 here.
+#
+#   The engine refuses --persistent-cache together with --max-cache-disk 0
+#   (measured on 1.7.2): a cache meant to outlive the restart needs a quota to
+#   live in. Said here instead of as an engine startup failure in the log.
+tune_check() {
+    case "$PERSISTENT_CACHE" in
+        0|1) ;;
+        *) echo "splash-ctl: PERSISTENT_CACHE must be 0 or 1 (got '$PERSISTENT_CACHE'); 1 keeps the SSD cache across restarts, 0 lets the engine default stand" >&2
+           return 1 ;;
+    esac
+    if [ "$PERSISTENT_CACHE" = "1" ] && [ "$MAX_CACHE_DISK" = "0" ]; then
+        echo "splash-ctl: PERSISTENT_CACHE=1 needs a non-zero MAX_CACHE_DISK — 0 disables the SSD cache a persistent cache is made of, and the engine refuses the pair. Set PERSISTENT_CACHE=0, or unset MAX_CACHE_DISK to let the engine pick." >&2
+        return 1
+    fi
+    return 0
+}
+
 do_up() {
     engine=$(resolve_engine start) || return 1
     MODEL=$(resolve_model "$PORT")
@@ -484,6 +540,7 @@ do_up() {
     # Only on the start path: where the weights come from matters when a server
     # is being launched, and a stale MODEL_DIR must not turn a no-op `up` on a
     # ready server into an error.
+    tune_check || return 1
     resolve_local_model "$MODEL" || return 1
     model_dir=$LOCAL_DIR
     mmproj=$LOCAL_MMPROJ
@@ -520,6 +577,16 @@ do_up() {
     [ -n "$IDLE_RELEASE" ]     && set -- "$@" --idle-release "$IDLE_RELEASE"
     [ -n "$KV_FORMAT" ]        && set -- "$@" --kv-format "$KV_FORMAT"
     [ -n "$REASONING_EFFORT" ] && set -- "$@" --default-reasoning-effort "$REASONING_EFFORT"
+    # No engine_supports guard on these five, on purpose: the value is per-box
+    # (tune.local), so a box whose engine has no such flag simply does not set
+    # it — and a guard that silently dropped a value that WAS set would hide
+    # exactly what the tuning section exists to make visible. An engine that
+    # cannot parse the flag fails at startup and `up` reports the death.
+    [ "$PERSISTENT_CACHE" = "1" ] && set -- "$@" --persistent-cache
+    [ -n "$MAX_CACHE_DISK" ] && set -- "$@" --max-cache-disk "$MAX_CACHE_DISK"
+    [ -n "$PLE_MEMORY" ]     && set -- "$@" --ple-memory "$PLE_MEMORY"
+    [ -n "$ACTIVATIONS" ]    && set -- "$@" --activations "$ACTIVATIONS"
+    [ -n "$VERIFY_ROWS" ]    && set -- "$@" --verify-rows "$VERIFY_ROWS"
 
     # Crash traces land in ~/Library/Logs/Splash/crash on the next failure.
     # AGX_RELAX_CDM_CTXSTORE_TIMEOUT=1: the macOS GPU watchdog aborts sustained

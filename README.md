@@ -1,5 +1,5 @@
 <!-- budget: ≤ 400 lines / 12 KB — read whole by whoever adopts or debugs a box: it is the
-     whole outward interface of the scripts beside it. At 224 / 11.9 KB → ok, thin: the next
+     whole outward interface of the scripts beside it. At 205 / 11.9 KB → ok, thin: the next
      ruling here is an eviction, not an addition. Check: ~/.pi/scripts/doc-budget -->
 
 # splash-tel
@@ -72,36 +72,19 @@ the documented extension point if this Mac ever gains a second account.
 - **Port convention:** webui port = server port + 1, so two servers must run
   on ports that differ by **≥ 2** (8100 and 8101 collide: 8101 would be both
   server B and webui A).
-- If the webui can't bind (port taken, …), `up` warns and continues — the
-  server is the product, the webui is garnish.
 
 `splash-up` without `MODEL` in the environment asks on a tty, listing this
-box's **local menu** — `models.list`, next to the scripts in the repo
-checkout and **gitignored**: hardware differs per box, so the menu does
-too. One entry per line:
-
-```text
-huihui-ai/Huihui-Qwen3.8-27B-abliterated-GGUF:UD-Q6_K_XL | uncensored
-unsloth/Qwen3.8-27B-GGUF:UD-Q6_K_XL                      | stock
-```
-
-Blank/`#` lines are comments; the **first entry is the box default**. Set
-`MODEL_LIST` to point at another file. With no list (fresh clone) or no
-tty, the fallback is `unsloth/Qwen3.8-27B-GGUF:UD-Q6_K_XL` (stock) — first
-start just pulls and runs. At the prompt you can also paste any
-`owner/repo[:variant]` HF id.
+box's **local menu** — `models.list`, next to the scripts in the repo checkout
+and **gitignored**: hardware differs per box, so the menu does too. One entry
+per line, `owner/repo[:variant] | label`; blank/`#` lines are comments and the
+**first entry is the box default**. Set `MODEL_LIST` to point at another file.
+With no list (fresh clone) or no tty, the fallback is
+`unsloth/Qwen3.8-27B-GGUF:UD-Q6_K_XL` (stock) — first start just pulls and
+runs. At the prompt you can also paste any HF id.
 
 An id can also be served from weights this box already holds: `models.local`
-(gitignored, beside `models.list`) maps `owner/repo[:variant] -> /abs/dir`, so
-`up` passes `--model-dir` and nothing is pulled; add `+mmproj=/abs/file` to the
-same line and `up` passes `--mmproj` too — without a projector a GGUF served
-from a directory is text only. `MODEL_DIR` / `MMPROJ` override one entry for one
-start; `splash-ctl model` prints what would start, from where, and with what
-projector.
-
-`splash-ctl` with no `MODEL` starts the model this port last served — the
-runtime lock records it and it survives `stop`, so a plain `restart` comes back
-on what was running, not on a new default.
+(gitignored, beside `models.list`) maps them to a directory — format in the
+`MODEL_DIR` row below. `MODEL_DIR` / `MMPROJ` override one entry for one start.
 
 The first `up` downloads the model + DFlash 2 draft and can take a while;
 `splash-ctl up` waits up to 15 minutes. The server outlives the terminal
@@ -113,7 +96,7 @@ that started it — manage it with `splash-ctl`, not the terminal.
 | --- | --- | --- |
 | `MODEL` | `splash-up`: first `models.list` entry · `splash-ctl`: last served model, else first entry, else stock | HF repo id `owner/repo[:variant]`; on a tty the `splash-up` picker lists `models.list` |
 | `MODEL_LIST` | `<repo checkout>/models.list` | per-box model menu file (gitignored; format above) |
-| `MODEL_DIR` / `MODEL_LOCAL` / `MMPROJ` | — · `<repo checkout>/models.local` · — | serve an id from weights already on disk (`--model-dir`), with the vision projector of a GGUF (`--mmproj`); format above |
+| `MODEL_DIR` / `MODEL_LOCAL` / `MMPROJ` | — · `<repo checkout>/models.local` · — | serve an id from weights already on disk, with the vision projector of a GGUF: one entry per line `owner/repo[:variant] -> /abs/dir [+mmproj=/abs/file]` (gitignored, `~` expanded, `#` comments); without a projector a GGUF served from a directory is text only. `splash-ctl model` prints what would start, from where, with what projector |
 | `PORT` | 8100 | server port |
 | `HOST` | 0.0.0.0 | bind address; `127.0.0.1` keeps the server local-only |
 | `ALLOWED_HOSTS` | — | space-separated extra Host names to accept (`--allowed-host`), e.g. the tailscale node name; not needed for IP clients |
@@ -127,11 +110,12 @@ that started it — manage it with `splash-ctl`, not the terminal.
 | `IDLE_RELEASE` | engine default | e.g. `30m` |
 | `KV_FORMAT` | engine default | `int8` \| `bf16` |
 | `REASONING_EFFORT` | engine default | `none`…`max` |
+| `PERSISTENT_CACHE` | 0 | `1` keeps the SSD cache across restarts of the same model; off it lives in `$TMPDIR` and macOS reaps it in 3 days. Needs `MAX_CACHE_DISK` non-zero; `0`/`1` only |
+| `MAX_CACHE_DISK` | engine `auto` (≤32G) | SSD quota for cached KV pages and states, e.g. `128G`; `0` disables. One quota covers every model, so the `auto` cap is what makes two models evict each other |
+| `PLE_MEMORY` | engine `auto` | RAM row cache of the PLE n-gram table of a Flash-Next GGUF, e.g. `4G`; the rest streams from the SSD |
+| `ACTIVATIONS` | engine `auto` | `auto` = 8-bit activations where the GPU doubles that (M5+); `bf16` for evaluations and bf16 parity. Not in `/status` |
+| `VERIFY_ROWS` | engine `auto` | `all` makes greedy and seeded outputs repeat run to run; `auto` is faster. Not in `/status` |
 | `THINKING` | medium | pi thinking level |
-
-Big-RAM note (128 GB): the engine sizes memory automatically; for the full
-context window just `CTX=256K splash-up`, and pin model memory with
-`MAX_MEMORY` if you ever need to.
 
 ## Remote access (tailnet)
 
@@ -145,7 +129,7 @@ splash-ctl key               # the key the client must send (bearer token)
 
 On the other Mac, point whatever client you use (e.g. pi's `models.json`
 provider `baseUrl` + `apiKey`) at `http://100.90.65.49:8100/v1` with that
-key (this host's tailnet IP: `100.90.65.49` / `dykzei-macbook-23`). If the
+key (this host's tailnet name: `dykzei-macbook-23`). If the
 client connects by tailscale **name** instead of IP, allow that name here
 first: `ALLOWED_HOSTS=dykzei-macbook-23 splash-up`. To go local
 again: `HOST=127.0.0.1 splash-ctl up`. The webui telemetry page always
@@ -204,10 +188,6 @@ from a local probe.
 | `~/Library/Application Support/Splash/runtime/serve-<port>.lock` | which model the live server serves (`splash-up` checks this before reusing a running server) |
 | `~/.pi/agent/models.json` | the `Splash` provider entry and its ONE model row: `splash-up` keeps the row's `id` on what it serves and writes nothing else — sampling stays yours (first edit keeps a `.bak`) |
 | `~/.tools/splash/` | splash-m1 program tree (M2 boxes only; `SPLASH_M1_HOME`) |
-
-`status`/`stop` do not trust the pid file alone: the port listener is the
-ground truth, so an orphaned server from a crashed terminal is still
-manageable. Same pattern for the webui's pid file.
 
 ## Repo contents
 
