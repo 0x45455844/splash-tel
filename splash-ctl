@@ -231,10 +231,13 @@ VERIFY_ROWS="${VERIFY_ROWS:-}"
 # wins over an exported var (see the tuning section of `splash-ctl help`). There
 # is no path override for this file on purpose: one name, next to the script, is
 # one thing to look at, and `mv tune.local tune.local.off` is an escape that
-# cannot be misspelled into silently changing what the box runs.
-TUNE_LOCAL="$SPLASH_CTL_DIR/tune.local"
-TUNE_LOCAL_LINES=0
-TUNE_LOCAL_BAD=0
+# cannot be misspelled into silently changing what the box runs. The name below
+# is INTERNAL, not an env knob: it is assigned, never defaulted, so an exported
+# TUNE_FILE or TUNE_LOCAL changes nothing (a test pins it) and there is no `:-`
+# here for someone to put back and re-invent the knob.
+TUNE_FILE="$SPLASH_CTL_DIR/tune.local"
+TUNE_FILE_LINES=0
+TUNE_FILE_BAD=0
 TUNE_OVERRIDES=''
 
 # A NAME=value line is data, never a script: NAME must be one of TUNE_NAMES and
@@ -244,14 +247,14 @@ TUNE_OVERRIDES=''
 # tuning file, while `stop` and `status` still work (a box you cannot stop
 # because of a typo in a value file is a worse box).
 apply_tune_local() {
-    [ -e "$TUNE_LOCAL" ] || return 0
-    if [ ! -f "$TUNE_LOCAL" ] || [ ! -r "$TUNE_LOCAL" ]; then
+    [ -e "$TUNE_FILE" ] || return 0
+    if [ ! -f "$TUNE_FILE" ] || [ ! -r "$TUNE_FILE" ]; then
         # Present but unreadable is the failure that otherwise looks exactly
         # like an empty file: the read loop yields nothing, nothing is marked
         # bad, and the box starts on the engine defaults while the file claims
         # values. Which of the two it is changes what you go fix.
-        echo "splash-ctl: $TUNE_LOCAL exists but cannot be read as a file (permissions, or not a regular file); the values in it are NOT in effect" >&2
-        TUNE_LOCAL_BAD=$((TUNE_LOCAL_BAD + 1))
+        echo "splash-ctl: $TUNE_FILE exists but cannot be read as a file (permissions, or not a regular file); the values in it are NOT in effect" >&2
+        TUNE_FILE_BAD=$((TUNE_FILE_BAD + 1))
         return 0
     fi
     n=0
@@ -263,31 +266,31 @@ apply_tune_local() {
         name=${line%%=*}
         value=${line#*=}
         if [ "$name" = "$line" ]; then
-            echo "splash-ctl: $TUNE_LOCAL:$n: '$line' is not NAME=value; ignored" >&2
-            TUNE_LOCAL_BAD=$((TUNE_LOCAL_BAD + 1)); continue
+            echo "splash-ctl: $TUNE_FILE:$n: '$line' is not NAME=value; ignored" >&2
+            TUNE_FILE_BAD=$((TUNE_FILE_BAD + 1)); continue
         fi
         name=${name%"${name##*[![:space:]]}"}     # blanks before the '='
         value=${value#"${value%%[![:space:]]*}"}   # and after it: `K = v` means v
         case "$name" in
             ''|*[!A-Za-z0-9_]*)
-                echo "splash-ctl: $TUNE_LOCAL:$n: '$name' is not a knob name; ignored" >&2
-                TUNE_LOCAL_BAD=$((TUNE_LOCAL_BAD + 1)); continue ;;
+                echo "splash-ctl: $TUNE_FILE:$n: '$name' is not a knob name; ignored" >&2
+                TUNE_FILE_BAD=$((TUNE_FILE_BAD + 1)); continue ;;
         esac
         known=0
         for k in $TUNE_NAMES; do
             [ "$k" = "$name" ] && known=1 && break
         done
         if [ "$known" -eq 0 ]; then
-            echo "splash-ctl: $TUNE_LOCAL:$n: '$name' is not a tuning knob (model selection lives in models.list / models.local; HOST and ALLOWED_HOSTS are the environment's, never the file's); ignored" >&2
-            TUNE_LOCAL_BAD=$((TUNE_LOCAL_BAD + 1)); continue
+            echo "splash-ctl: $TUNE_FILE:$n: '$name' is not a tuning knob (model selection lives in models.list / models.local; HOST and ALLOWED_HOSTS are the environment's, never the file's); ignored" >&2
+            TUNE_FILE_BAD=$((TUNE_FILE_BAD + 1)); continue
         fi
         eval "old=\${tune_env_$name:-}"
         eval "$name=\$value"
-        TUNE_LOCAL_LINES=$((TUNE_LOCAL_LINES + 1))
+        TUNE_FILE_LINES=$((TUNE_FILE_LINES + 1))
         if [ -n "$old" ] && [ "$old" != "$value" ]; then
             TUNE_OVERRIDES="$TUNE_OVERRIDES $name(exported '$old', file '$value')"
         fi
-    done < "$TUNE_LOCAL"
+    done < "$TUNE_FILE"
     return 0
 }
 
@@ -688,8 +691,8 @@ do_up() {
     # tuning file means the engine comes up on values no one wrote down, and the
     # log would say otherwise. `stop` / `status` ignore it (see the file's own
     # section in the help), so this is never what blocks freeing a port.
-    [ "$TUNE_LOCAL_BAD" -eq 0 ] || {
-        echo "splash-ctl: refusing to start: $TUNE_LOCAL_BAD problem(s) in $TUNE_LOCAL (reported above). Fix the file, or move it aside (mv tune.local tune.local.off) to start without it." >&2
+    [ "$TUNE_FILE_BAD" -eq 0 ] || {
+        echo "splash-ctl: refusing to start: $TUNE_FILE_BAD problem(s) in $TUNE_FILE (reported above). Fix the file, or move it aside (mv tune.local tune.local.off) to start without it." >&2
         return 1
     }
     tune_check || return 1
@@ -710,7 +713,7 @@ do_up() {
     # becomes fiction, and the file winning over an export is worth one line.
     tl=$(tuning_pairs | tr '\n' ' ')
     [ -n "$tl" ] && echo "tuning: ${tl% }"
-    [ -n "$TUNE_OVERRIDES" ] && echo "tuning: $TUNE_LOCAL overrides the exported environment:$TUNE_OVERRIDES"
+    [ -n "$TUNE_OVERRIDES" ] && echo "tuning: $TUNE_FILE overrides the exported environment:$TUNE_OVERRIDES"
     mkdir -p "$LOG_DIR"
     # Positional parameters, not one argument string: a local model directory
     # can hold spaces ("~/Library/Application Support/..."), which a word-split
@@ -837,14 +840,14 @@ do_model() {
 # to stderr, which a script discards and a terminal shows.
 do_tuning() {
     tuning_pairs
-    if [ -f "$TUNE_LOCAL" ]; then
-        echo "file   $TUNE_LOCAL ($TUNE_LOCAL_LINES value line(s) applied, $TUNE_LOCAL_BAD ignored)" >&2
-    elif [ -e "$TUNE_LOCAL" ]; then
+    if [ -f "$TUNE_FILE" ]; then
+        echo "file   $TUNE_FILE ($TUNE_FILE_LINES value line(s) applied, $TUNE_FILE_BAD ignored)" >&2
+    elif [ -e "$TUNE_FILE" ]; then
         # Exists, is not a regular file: the same statement apply_tune_local made
         # two lines up. Saying "does not exist" here would contradict it.
-        echo "file   $TUNE_LOCAL exists but is not a regular file; nothing was read from it" >&2
+        echo "file   $TUNE_FILE exists but is not a regular file; nothing was read from it" >&2
     else
-        echo "file   none ($TUNE_LOCAL does not exist)" >&2
+        echo "file   none ($TUNE_FILE does not exist)" >&2
     fi
     [ -z "$TUNE_OVERRIDES" ] || echo "note   the file overrode exported env:$TUNE_OVERRIDES" >&2
     return 0
