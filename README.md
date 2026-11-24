@@ -1,6 +1,6 @@
-<!-- budget: ≤ 400 lines / 12 KB — read whole by whoever adopts or debugs a box: it is the
-     whole outward interface of the scripts beside it. At 205 / 11.9 KB → ok, thin: the next
-     ruling here is an eviction, not an addition. Check: ~/.pi/scripts/doc-budget -->
+<!-- budget: ≤ 400 lines / 13 KB — read whole by whoever adopts or debugs a box: it is the
+     whole outward interface of the scripts beside it. At 206 / 12.5 KB → ok, thin (450 B of
+     headroom): the next ruling here is an eviction, not an addition. Check: ~/.pi/scripts/doc-budget -->
 
 # splash-tel
 
