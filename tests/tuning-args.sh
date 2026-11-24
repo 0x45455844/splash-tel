@@ -323,8 +323,8 @@ echo "== a path that exists but is not a file is said as what it is =="
 no_tune_file
 mkdir -p "$t/bin/tune.local"
 o=$(ctl_tuning "")
-grep -q "not a regular file" "$t/terr" \
-    && ok "tuning: a directory at the value-file path is reported as not a regular file" || bad "stderr: $(cat "$t/terr")"
+grep -q "exists but is not a regular file" "$t/terr" \
+    && ok "tuning: a directory at the value-file path is reported as not a regular file (this exact line is do_tuning's, not apply_tune_local's)" || bad "stderr: $(cat "$t/terr")"
 grep -q "does not exist" "$t/terr" && bad "tuning contradicts itself about a path that exists: $(cat "$t/terr")" || ok "...and does not also claim the path is missing"
 rmdir "$t/bin/tune.local"
 
