@@ -8,6 +8,10 @@
 #                               directory behind it (models.local) or Hub, and
 #                               the vision projector it would pass — resolves
 #                               without touching an engine
+#   splash-ctl tuning           print the tuning values in effect (exported
+#                               environment plus tune.local), one NAME=value
+#                               per line on stdout; where they came from goes
+#                               to stderr
 #   splash-ctl status  [PORT]   default; model, readiness, pid, uptime, log path
 #   splash-ctl stop    [PORT]   graceful stop: SIGINT (splash's Ctrl+C),
 #                               escalate to TERM, then KILL; frees the port
@@ -35,7 +39,10 @@
 # itself, before any write — `splash-ctl key --help` is an error, not a key
 # file named "--help".
 #
-# Serve tuning (env vars, all optional; unset = splash default unless noted):
+# Serve tuning (env vars, all optional; unset = splash default unless noted).
+#                    This box's values live in tune.local next to the script,
+#                    read after the environment — see the end of this section,
+#                    and `splash-ctl tuning` for what is in effect right now:
 #   MODEL            HF repo id; unset -> the model this port last served
 #                    (the engine's runtime lock), else the first entry of
 #                    models.list next to the script (this box's default),
@@ -120,6 +127,27 @@
 #                    run to run; auto is faster and lets them differ. Not
 #                    visible in /status.
 #
+# tune.local — this box's tuning values, gitignored beside models.local (the
+#                    same reason: hardware differs per box, so does what it
+#                    runs). One NAME=value per line; blank lines and '#' lines
+#                    skipped, blanks and a trailing CR trimmed, last line wins,
+#                    an empty value clears the knob. NAME is any var above
+#                    except the model selectors (MODEL, MODEL_DIR, MODEL_LOCAL,
+#                    MODEL_LIST, MMPROJ), which have their own per-box files in
+#                    their own format. Read AFTER the environment, so the file
+#                    wins over an exported var: the file is this box's standing
+#                    decision, an export is one shell's. To start against the
+#                    file once, edit the line or run with TUNE_LOCAL= (empty
+#                    disables the file). A line that is not a known NAME=value
+#                    is reported and skipped — a typo'd knob would otherwise
+#                    leave the box on the engine default while the file claims a
+#                    value, and every number taken afterwards would describe a
+#                    configuration nobody wrote. Bad lines never stop `stop` or
+#                    `status` (the port must always be freeable); they stop `up`.
+#   TUNE_LOCAL       path to that file, default tune.local next to the script.
+#                    `splash-ctl tuning` prints the values in effect and names
+#                    the file it read; `up` echoes them before it starts.
+#
 # State lives in $HOME/Library/Logs/splash/ next to the server log:
 #   serve-<port>.log  server output (up writes it)
 #   serve-<port>.pid  written by up on start, removed by stop
@@ -147,6 +175,23 @@ SPLASH_CTL_DIR=$(CDPATH= cd -- "$(dirname -- "$self")" && pwd)
 PORT="${SPLASH_PORT:-8100}"
 LOG_DIR="$HOME/Library/Logs/splash"
 
+# The tuning knobs the per-box file may set, in the order `tuning` prints them.
+# Model selection (MODEL, MODEL_DIR, MODEL_LOCAL, MODEL_LIST, MMPROJ) is not in
+# this list: those have their own per-box files (models.list / models.local) in
+# their own format, and a NAME=value line is the wrong place to write an
+# `owner/repo -> /abs/dir` mapping.
+TUNE_NAMES='SPLASH_CMD HOST ALLOWED_HOSTS DISABLE_ANE PREFILL_BOUND_MS DECODE_SHARE
+            MAX_MEMORY MAX_CONTEXT PREFILL_MODE IDLE_RELEASE KV_FORMAT REASONING_EFFORT
+            PERSISTENT_CACHE MAX_CACHE_DISK PLE_MEMORY ACTIVATIONS VERIFY_ROWS'
+
+# What the environment exported BEFORE the defaults below ran, kept per knob, so
+# "the file overrode an export" is reported against a real export and not
+# against a default that looks like one (PERSISTENT_CACHE defaults to 0).
+for _n in $TUNE_NAMES; do
+    eval "tune_env_$_n=\${$_n:-}"
+done
+unset _n
+
 HOST="${HOST:-0.0.0.0}"
 ALLOWED_HOSTS="${ALLOWED_HOSTS:-}"
 # Empty MODEL = "whatever this port should run"; resolved in do_up via
@@ -170,6 +215,71 @@ MAX_CACHE_DISK="${MAX_CACHE_DISK:-}"
 PLE_MEMORY="${PLE_MEMORY:-}"
 ACTIVATIONS="${ACTIVATIONS:-}"
 VERIFY_ROWS="${VERIFY_ROWS:-}"
+
+# Per-box tuning values, read AFTER the defaults above so a line of the file
+# wins over an exported var (see the tuning section of `splash-ctl help`).
+TUNE_LOCAL="${TUNE_LOCAL:-$SPLASH_CTL_DIR/tune.local}"
+TUNE_LOCAL_LINES=0
+TUNE_LOCAL_BAD=0
+TUNE_OVERRIDES=''
+
+# A NAME=value line is data, never a script: NAME must be one of TUNE_NAMES and
+# the value is assigned literally, so `PLE_MEMORY=$(cmd)` stores those nine
+# characters and runs nothing. A line that does not parse is reported and
+# skipped, and the run is marked bad: `up` refuses to start on a half-read
+# tuning file, while `stop` and `status` still work (a box you cannot stop
+# because of a typo in a value file is a worse box).
+apply_tune_local() {
+    [ -n "$TUNE_LOCAL" ] || return 0
+    [ -f "$TUNE_LOCAL" ] || return 0
+    n=0
+    while IFS= read -r line || [ -n "$line" ]; do
+        n=$((n + 1))
+        line=${line#"${line%%[![:space:]]*}"}     # leading blanks
+        line=${line%"${line##*[![:space:]]}"}     # trailing blanks, and a CR
+        case "$line" in ''|'#'*) continue ;; esac
+        name=${line%%=*}
+        value=${line#*=}
+        if [ "$name" = "$line" ]; then
+            echo "splash-ctl: $TUNE_LOCAL:$n: '$line' is not NAME=value; ignored" >&2
+            TUNE_LOCAL_BAD=$((TUNE_LOCAL_BAD + 1)); continue
+        fi
+        name=${name%"${name##*[![:space:]]}"}     # blanks before the '='
+        value=${value#"${value%%[![:space:]]*}"}   # and after it: `K = v` means v
+        case "$name" in
+            ''|*[!A-Za-z0-9_]*)
+                echo "splash-ctl: $TUNE_LOCAL:$n: '$name' is not a knob name; ignored" >&2
+                TUNE_LOCAL_BAD=$((TUNE_LOCAL_BAD + 1)); continue ;;
+        esac
+        known=0
+        for k in $TUNE_NAMES; do
+            [ "$k" = "$name" ] && known=1 && break
+        done
+        if [ "$known" -eq 0 ]; then
+            echo "splash-ctl: $TUNE_LOCAL:$n: '$name' is not a tuning knob (model selection lives in models.list / models.local); ignored" >&2
+            TUNE_LOCAL_BAD=$((TUNE_LOCAL_BAD + 1)); continue
+        fi
+        eval "old=\${tune_env_$name:-}"
+        eval "$name=\$value"
+        TUNE_LOCAL_LINES=$((TUNE_LOCAL_LINES + 1))
+        if [ -n "$old" ] && [ "$old" != "$value" ]; then
+            TUNE_OVERRIDES="$TUNE_OVERRIDES $name(exported '$old', file '$value')"
+        fi
+    done < "$TUNE_LOCAL"
+    return 0
+}
+
+# NAME=value per knob that has a value in effect, in TUNE_NAMES order. Knobs the
+# box does not set are absent, which is the same statement as "the engine
+# default stands".
+tuning_pairs() {
+    for n in $TUNE_NAMES; do
+        eval "v=\${$n:-}"
+        [ -n "$v" ] && printf '%s=%s\n' "$n" "$v"
+    done
+}
+
+apply_tune_local
 
 usage() {
     # Line 2 to the first blank line = the whole header, so documenting a new
@@ -522,7 +632,10 @@ engine_supports() {
 #   has no digits at all and is not a size either).
 tune_check() {
     case "$PERSISTENT_CACHE" in
-        0|1) ;;
+        # Empty is legal and means "not set": it is what `PERSISTENT_CACHE=` in
+        # tune.local produces (the environment cannot produce it — the default
+        # above turns an empty export into 0). The flag is simply not passed.
+        ''|0|1) ;;
         *) echo "splash-ctl: PERSISTENT_CACHE must be 0 or 1 (got '$PERSISTENT_CACHE'); 1 keeps the SSD cache across restarts, 0 lets the engine default stand" >&2
            return 1 ;;
     esac
@@ -548,6 +661,15 @@ do_up() {
     # Only on the start path: where the weights come from matters when a server
     # is being launched, and a stale MODEL_DIR must not turn a no-op `up` on a
     # ready server into an error.
+    #
+    # A tune.local the parser could not read is a refusal to start: half a
+    # tuning file means the engine comes up on values no one wrote down, and the
+    # log would say otherwise. `stop` / `status` ignore it (see the file's own
+    # section in the help), so this is never what blocks freeing a port.
+    [ "$TUNE_LOCAL_BAD" -eq 0 ] || {
+        echo "splash-ctl: refusing to start: $TUNE_LOCAL_BAD unreadable line(s) in $TUNE_LOCAL (reported above). Fix the file, or run with TUNE_LOCAL= to ignore it." >&2
+        return 1
+    }
     tune_check || return 1
     resolve_local_model "$MODEL" || return 1
     model_dir=$LOCAL_DIR
@@ -561,6 +683,12 @@ do_up() {
         return 1
     fi
     echo "starting $engine serve --model $MODEL${model_dir:+ --model-dir \"$model_dir\"}${mmproj:+ --mmproj \"$mmproj\"} --port $PORT ..."
+    # The values the engine is about to be handed, on the same screen as the
+    # model line: a knob that is set but never passed is how a tuning section
+    # becomes fiction, and the file winning over an export is worth one line.
+    tl=$(tuning_pairs | tr '\n' ' ')
+    [ -n "$tl" ] && echo "tuning: ${tl% }"
+    [ -n "$TUNE_OVERRIDES" ] && echo "tuning: $TUNE_LOCAL overrides the exported environment:$TUNE_OVERRIDES"
     mkdir -p "$LOG_DIR"
     # Positional parameters, not one argument string: a local model directory
     # can hold spaces ("~/Library/Application Support/..."), which a word-split
@@ -680,6 +808,22 @@ do_model() {
     else
         echo "mmproj Hub (splash chooses the projector itself)"
     fi
+}
+
+# The tuning values in effect, one NAME=value per line on stdout (so watch.sh
+# and other scripts read the same list a human reads); where they came from goes
+# to stderr, which a script discards and a terminal shows.
+do_tuning() {
+    tuning_pairs
+    if [ -z "$TUNE_LOCAL" ]; then
+        echo "file   disabled (TUNE_LOCAL is empty)" >&2
+    elif [ -f "$TUNE_LOCAL" ]; then
+        echo "file   $TUNE_LOCAL ($TUNE_LOCAL_LINES value line(s) applied, $TUNE_LOCAL_BAD ignored)" >&2
+    else
+        echo "file   none ($TUNE_LOCAL does not exist)" >&2
+    fi
+    [ -z "$TUNE_OVERRIDES" ] || echo "note   the file overrode exported env:$TUNE_OVERRIDES" >&2
+    return 0
 }
 
 do_status() {
@@ -954,6 +1098,7 @@ case "$cmd" in
     status) do_status ;;
     up) do_up ;;
     model) do_model ;;
+    tuning) do_tuning ;;
     stop) do_stop ;;
     restart) do_stop; do_up ;;
     logs) do_logs ;;

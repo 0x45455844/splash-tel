@@ -42,6 +42,7 @@ splash-ctl restart       # stop + up
 splash-ctl logs          # tail the serve log
 splash-ctl key           # print the per-port API key
 splash-ctl key --list    # every key file and which provider references it
+splash-ctl tuning        # the tuning values this box runs (env + tune.local)
 splash-ctl webui         # is the telemetry page up? (http://127.0.0.1:8101)
 splash-ctl webui stop    # kill the telemetry page (next `up` relaunches it)
 splash-tel               # live dashboard: prefill/decode tok/s, memory, KV
@@ -115,6 +116,7 @@ that started it — manage it with `splash-ctl`, not the terminal.
 | `PLE_MEMORY` | engine `auto` | RAM row cache of the PLE n-gram table of a Flash-Next GGUF, e.g. `4G`; the rest streams from the SSD |
 | `ACTIVATIONS` | engine `auto` | `auto` = 8-bit activations where the GPU doubles that (M5+); `bf16` for evaluations and bf16 parity. Not in `/status` |
 | `VERIFY_ROWS` | engine `auto` | `all` makes greedy and seeded outputs repeat run to run; `auto` is faster. Not in `/status` |
+| `TUNE_LOCAL` | `<repo checkout>/tune.local` | **the per-box value file** (gitignored, like `models.local`): one `NAME=value` per line for any var above except the model selectors, read *after* the environment so the file wins over an exported var — the file is the box's standing decision, an export is one shell's. `#` lines and blanks skipped, padding trimmed, last line wins, an empty value clears the knob; an unknown name is reported and `up` refuses to start (it never blocks `stop`). `splash-ctl tuning` prints what is in effect; `splash-ctl help` has the format |
 | `THINKING` | medium | pi thinking level |
 
 ## Remote access (tailnet)

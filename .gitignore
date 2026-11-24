@@ -5,3 +5,6 @@ models.list
 models.local
 # Session scratch (handoffs, detached-run logs): never for git.
 .scratch/
+# Per-box tuning values — same reason as the two above: the hardware differs,
+# so does what the engine is started with. Values are never committed.
+tune.local
