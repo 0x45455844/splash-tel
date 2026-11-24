@@ -278,7 +278,7 @@ apply_tune_local() {
             [ "$k" = "$name" ] && known=1 && break
         done
         if [ "$known" -eq 0 ]; then
-            echo "splash-ctl: $TUNE_LOCAL:$n: '$name' is not a tuning knob (model selection lives in models.list / models.local); ignored" >&2
+            echo "splash-ctl: $TUNE_LOCAL:$n: '$name' is not a tuning knob (model selection lives in models.list / models.local; HOST and ALLOWED_HOSTS are the environment's, never the file's); ignored" >&2
             TUNE_LOCAL_BAD=$((TUNE_LOCAL_BAD + 1)); continue
         fi
         eval "old=\${tune_env_$name:-}"

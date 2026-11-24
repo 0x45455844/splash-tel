@@ -283,6 +283,8 @@ a=$(mkargs fake-modern "")
 refused "HOST set from the value file"
 grep -q "HOST' is not a tuning knob" "$t/err" \
     && ok "and says the name is not a knob" || bad "message: $(cat "$t/err")"
+grep -q "HOST and ALLOWED_HOSTS are the environment's" "$t/err" \
+    && ok "and gives the RIGHT reason (not 'model selection', which would send the reader to models.list)" || bad "message: $(cat "$t/err")"
 tune_file "ALLOWED_HOSTS=evil.example"
 a=$(mkargs fake-modern "")
 [ -z "$a" ] && ok "nor an ALLOWED_HOSTS line" || bad "the file set ALLOWED_HOSTS: $a"
@@ -306,6 +308,16 @@ a=$(mkargs fake-modern "PLE_MEMORY=8G")
 pair "$a" --ple-memory 8G && ok "...and the exported value is what the engine gets" || bad "argv: $a"
 grep -q "tune.local" "$t/err" && bad "the moved-aside file was still read: $(cat "$t/err")" || ok "...and nothing was read from the name it no longer answers to"
 grep -q "tune.local.off" "$t/err" && bad "the refusal named tune.local.off — a moved file is not a problem: $(cat "$t/err")" || ok "...and the .off name is not reported as a problem"
+# The escape WRITES a file, so the ignore list has to cover it: "values are never
+# committed" is only true until a `git add -A` sweeps the moved-aside one in.
+# Checked against the repo's own patterns, without creating anything there.
+if git -C "$repo" rev-parse --git-dir >/dev/null 2>&1; then
+    git -C "$repo" check-ignore -q "$repo/tune.local.off" \
+        && ok "and the escape's tune.local.off is gitignored — a moved-aside file is still a value file" \
+        || bad "tune.local.off is NOT ignored: the escape leaks this box's values into the next 'git add -A'"
+else
+    ok "ignore check skipped: the checkout is not a git repo here"
+fi
 mv "$t/bin/tune.local.off" "$t/bin/tune.local"
 
 echo "== there is no path override: TUNE_LOCAL in the environment is inert =="
