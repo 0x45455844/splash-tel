@@ -23,9 +23,13 @@
 #
 # The per-box value file is part of the contract now (tune.local: the file wins
 # over the exported environment, and a line that does not parse is a refusal to
-# start), so every run here points TUNE_LOCAL at the fixture directory: a
-# tune.local belonging to the developer's own box must never impersonate a
-# fixture, the same reason the five knobs are blanked below.
+# start), and it has NO path override — the script reads `tune.local` next to
+# itself. So every run here executes a COPY of the script placed in the fixture
+# bin, which makes the fixture directory the script's own directory: the file
+# under test is at the DEFAULT path, and a tune.local belonging to the
+# developer's real box cannot impersonate a fixture. That is also what makes the
+# escape assertions falsifiable — a bug that refills a default would refill it
+# with the planted file, not with the developer's valid one.
 
 set -u
 
@@ -54,7 +58,7 @@ mkdir -p "$t/home" "$t/bin"
 cat >"$t/bin/fake-modern" <<EOF
 #!/bin/sh
 if [ "\$2" = --help ]; then
-    echo "usage: fake serve [--model M] [--persistent-cache] [--max-cache-disk S]"
+    echo "usage: fake serve [--model M] [--host H] [--persistent-cache] [--max-cache-disk S]"
     echo "                   [--ple-memory S] [--activations A] [--verify-rows R]"
     exit 0
 fi
@@ -68,7 +72,12 @@ printf '%s\n' "\$@" >>"$t/argv"; exit 1
 EOF
 # `up` on a ready server launches the webui; keep the real one off this box
 printf '#!/bin/sh\nexit 0\n' >"$t/bin/splash-webui"
-chmod +x "$t/bin/fake-modern" "$t/bin/fake-bare" "$t/bin/splash-webui"
+# THE UNIT UNDER TEST is a copy of splash-ctl sitting in the fixture bin, because
+# the value file has no path override: the script reads tune.local next to
+# itself, so "next to itself" has to be inside the fixture.
+cp "$ctl" "$t/bin/splash-ctl"
+ctl_run="$t/bin/splash-ctl"
+chmod +x "$t/bin/fake-modern" "$t/bin/fake-bare" "$t/bin/splash-webui" "$t/bin/splash-ctl"
 
 # mkargs <engine> <ENV=val...> — run `up`, echo the argv the engine saw (empty
 # = it never started), leave the stderr of that run in $t/err and its EXIT CODE
@@ -79,9 +88,9 @@ chmod +x "$t/bin/fake-modern" "$t/bin/fake-bare" "$t/bin/splash-webui"
 mkargs() {
     rm -f "$t/argv" "$t/err" "$t/rc"
     ( cd "$t" && export HOME="$t/home" PATH="$t/bin:$PATH"
-      env SPLASH_CMD="$1" MODEL=owner/model TUNE_LOCAL="$t/tune.local" \
+      env SPLASH_CMD="$1" MODEL=owner/model \
           PERSISTENT_CACHE= MAX_CACHE_DISK= PLE_MEMORY= ACTIVATIONS= VERIFY_ROWS= \
-          $2 sh "$ctl" up "$PORT" >"$t/out" 2>"$t/err"
+          $2 sh "$ctl_run" up "$PORT" >"$t/out" 2>"$t/err"
       echo "$?" >"$t/rc" )
     [ -f "$t/argv" ] && tr '\n' '|' <"$t/argv"
 }
@@ -110,24 +119,15 @@ refused() {
     esac
 }
 
-# tune_file <content> / no_tune_file — the per-box value file under test.
-tune_file()  { printf '%s\n' "$1" >"$t/tune.local"; }
-no_tune_file() { rm -f "$t/tune.local"; }
+# tune_file <content> / no_tune_file — the value file at the path the copy under
+# test reads: next to itself, which is the fixture bin.
+tune_file()    { printf '%s\n' "$1" >"$t/bin/tune.local"; }
+no_tune_file() { rm -f "$t/bin/tune.local"; }
 
-# run_copy <ENV assignments> — the same fixture run against a COPY of the script
-# placed in the fixture bin, so the script's own DEFAULT tune.local path lands
-# inside the fixture. Needed for the escape hatch: the bug was that `TUNE_LOCAL=`
-# refilled the default, and next to the real script that default is the
-# developer's own tune.local — valid, harmless, and indistinguishable from the
-# file being ignored. Only a broken file at the DEFAULT path can fail the bug.
-run_copy() {
-    rm -f "$t/argv" "$t/err" "$t/rc"
-    ( cd "$t" && export HOME="$t/home" PATH="$t/bin:$PATH"
-      env SPLASH_CMD=fake-modern MODEL=owner/model \
-          PERSISTENT_CACHE= MAX_CACHE_DISK= PLE_MEMORY= ACTIVATIONS= VERIFY_ROWS= \
-          $1 sh "$t/bin/splash-ctl" up "$PORT" >"$t/out" 2>"$t/err"
-      echo "$?" >"$t/rc" )
-    [ -f "$t/argv" ] && tr '\n' '|' <"$t/argv"
+# ctl_tuning — stdout of `tuning` from the copy; stderr lands in $t/terr.
+ctl_tuning() {
+    ( cd "$t" && export HOME="$t/home"
+      env $1 sh "$ctl_run" tuning 2>"$t/terr" )
 }
 
 has()  { case "|$1|" in *"|$2|"*) return 0 ;; esac; return 1; }
@@ -225,7 +225,7 @@ a=$(mkargs fake-modern "PERSISTENT_CACHE=1")
 [ -n "$a" ] && ok "an empty value on the boolean is 'not set', not a refused typo" || bad "start refused for an empty value: $(cat "$t/err")"
 has "$a" --persistent-cache && bad "an empty value did not clear the boolean: $a" || ok "...and the flag is not passed"
 
-printf 'PLE_MEMORY=4G\r\n' >"$t/tune.local"
+printf 'PLE_MEMORY=4G\r\n' >"$t/bin/tune.local"
 a=$(mkargs fake-modern "")
 pair "$a" --ple-memory 4G && ok "a CRLF file still parses (a CR is not part of the value)" || bad "argv: $(printf '%s' "$a" | cat -v)"
 
@@ -268,61 +268,79 @@ grep -q "PERSISTENT_CACHE must be 0 or 1" "$t/err" \
 
 tune_file "this is not a knob at all"
 o=$( cd "$t" && export HOME="$t/home" PATH="$t/bin:$PATH"
-     env TUNE_LOCAL="$t/tune.local" sh "$ctl" stop "$PORT" 2>&1 ); rc=$?
+     sh "$ctl_run" stop "$PORT" 2>&1 ); rc=$?
 case "$o" in
     *"not running"*) [ $rc -eq 0 ] && ok "a broken file never blocks stop: the port stays freeable" || bad "stop rc=$rc: $o" ;;
     *) bad "stop with a broken value file: rc=$rc $o" ;;
 esac
 
-echo "== TUNE_LOCAL= is the escape the refusal offers, so it must actually work =="
-# The named-path case: TUNE_LOCAL pointed at a broken file, then at nothing.
-a=$(mkargs fake-modern "TUNE_LOCAL= PLE_MEMORY=4G")
-[ -n "$a" ] && ok "TUNE_LOCAL= ignores a broken file and starts anyway" || bad "TUNE_LOCAL= did not disable the file: $(cat "$t/err")"
-pair "$a" --ple-memory 4G && ok "...and the environment is back in charge of the knobs" || bad "argv: $a"
-grep -q "is not a tuning knob" "$t/err" && bad "the disabled file was still read: $(cat "$t/err")" || ok "...and the file is not read at all"
-o=$( cd "$t" && export HOME="$t/home"
-     env TUNE_LOCAL= sh "$ctl" tuning 2>"$t/terr" )
-grep -q "disabled" "$t/terr" \
-    && ok "tuning says the file is disabled, not that it is missing (of these four, the only one whose outcome differs on the broken code)" \
-    || bad "stderr: $(cat "$t/terr")"
+echo "== the file cannot decide who can reach this server =="
+# HOST and ALLOWED_HOSTS are out of the file's allowlist on purpose, so the two
+# halves both matter: a file line is refused, and the environment still works.
+tune_file "HOST=0.0.0.0"
+a=$(mkargs fake-modern "")
+[ -z "$a" ] && ok "a tune.local HOST line never starts the engine" || bad "the file set HOST: $a"
+refused "HOST set from the value file"
+grep -q "HOST' is not a tuning knob" "$t/err" \
+    && ok "and says the name is not a knob" || bad "message: $(cat "$t/err")"
+tune_file "ALLOWED_HOSTS=evil.example"
+a=$(mkargs fake-modern "")
+[ -z "$a" ] && ok "nor an ALLOWED_HOSTS line" || bad "the file set ALLOWED_HOSTS: $a"
+refused "ALLOWED_HOSTS set from the value file"
+no_tune_file
+a=$(mkargs fake-modern "HOST=127.0.0.1")
+pair "$a" --host 127.0.0.1 && ok "and with the file silent, the exported HOST reaches the engine" || bad "argv: $a"
 
-# The default-path case, which is what actually broke. A copy of the script runs
-# with a broken tune.local planted beside it, so the DEFAULT path is the broken
-# file. The first line is the premise: if the default does not refuse here, the
-# assertions after it cannot fail and prove nothing.
-cp "$ctl" "$t/bin/splash-ctl"
-printf 'this is not a knob at all\nPLE_MEMORY=4G\n' >"$t/bin/tune.local"
-a=$(run_copy "")
-[ -z "$a" ] && ok "premise: the DEFAULT path is the broken file here, so the escape can be falsified" || bad "the default path did not refuse — the two lines below would prove nothing: $a"
-refused "the default tune.local refusing the start"
-a=$(run_copy "TUNE_LOCAL= PLE_MEMORY=8G")
-[ -n "$a" ] && ok "TUNE_LOCAL= starts anyway against a broken DEFAULT file (this is the assertion the bug fails)" || bad "TUNE_LOCAL= did not disable the default file: $(cat "$t/err")"
+echo "== the escape the refusal offers: move the file aside =="
+# The file has no path override, so the escape is the file's own name. The first
+# line is the premise: with a broken file at the DEFAULT path a start must
+# refuse, or nothing below it could fail.
+tune_file "this is not a knob at all
+PLE_MEMORY=4G"
+a=$(mkargs fake-modern "PLE_MEMORY=8G")
+[ -z "$a" ] && ok "premise: the broken file at the default path refuses the start" || bad "the broken file did not refuse — the two lines below would prove nothing: $a"
+refused "the broken default file refusing the start"
+mv "$t/bin/tune.local" "$t/bin/tune.local.off"
+a=$(mkargs fake-modern "PLE_MEMORY=8G")
+[ -n "$a" ] && ok "moved aside (tune.local.off), the start goes ahead" || bad "a moved-aside file still blocked the start: $(cat "$t/err")"
 pair "$a" --ple-memory 8G && ok "...and the exported value is what the engine gets" || bad "argv: $a"
-grep -q "tune.local:1:" "$t/err" && bad "the default file was still read: $(cat "$t/err")" || ok "...and the default file is not read at all"
-rm -f "$t/bin/splash-ctl" "$t/bin/tune.local"
+grep -q "tune.local" "$t/err" && bad "the moved-aside file was still read: $(cat "$t/err")" || ok "...and nothing was read from the name it no longer answers to"
+grep -q "tune.local.off" "$t/err" && bad "the refusal named tune.local.off — a moved file is not a problem: $(cat "$t/err")" || ok "...and the .off name is not reported as a problem"
+mv "$t/bin/tune.local.off" "$t/bin/tune.local"
+
+echo "== there is no path override: TUNE_LOCAL in the environment is inert =="
+# Pinning a deletion: the knob was cut because one name next to the script is
+# one thing to look at, and an escape that cannot be misspelled. A planted file
+# at the default path must still win over any TUNE_LOCAL the shell exports.
+tune_file "PLE_MEMORY=4G"
+printf 'PLE_MEMORY=99G\n' >"$t/elsewhere.local"
+a=$(mkargs fake-modern "TUNE_LOCAL=$t/elsewhere.local")
+pair "$a" --ple-memory 4G && ok "the file next to the script is what runs, whatever TUNE_LOCAL says" || bad "argv: $a (99G would mean the env path was honoured)"
+rm -f "$t/elsewhere.local"
+no_tune_file
 
 echo "== a path that exists but is not a file is said as what it is =="
-mkdir -p "$t/notafile"
-o=$( cd "$t" && export HOME="$t/home"
-     env TUNE_LOCAL="$t/notafile" sh "$ctl" tuning 2>"$t/terr" )
-grep -q "not a regular file" "$t/terr" \
-    && ok "tuning: a directory is reported as not a regular file" || bad "stderr: $(cat "$t/terr")"
-grep -q "does not exist" "$t/terr" && bad "tuning contradicts itself about a path that exists: $(cat "$t/terr")" || ok "...and does not also claim the path is missing"
 no_tune_file
+mkdir -p "$t/bin/tune.local"
+o=$(ctl_tuning "")
+grep -q "not a regular file" "$t/terr" \
+    && ok "tuning: a directory at the value-file path is reported as not a regular file" || bad "stderr: $(cat "$t/terr")"
+grep -q "does not exist" "$t/terr" && bad "tuning contradicts itself about a path that exists: $(cat "$t/terr")" || ok "...and does not also claim the path is missing"
+rmdir "$t/bin/tune.local"
 
 echo "== a file that is there but cannot be read is not an empty file =="
 tune_file "PLE_MEMORY=4G"
-chmod 000 "$t/tune.local"
-if [ -r "$t/tune.local" ]; then
+chmod 000 "$t/bin/tune.local"
+if [ -r "$t/bin/tune.local" ]; then
     ok "unreadable-file case skipped: this user reads any mode (running as root?)"
-    chmod 644 "$t/tune.local"
+    chmod 644 "$t/bin/tune.local"
 else
     a=$(mkargs fake-modern "")
     [ -z "$a" ] && ok "an unreadable tune.local never starts the engine" || bad "started while the file went unread: $a"
     refused "a value file that cannot be read"
     grep -q "cannot be read" "$t/err" \
         && ok "and says it could not read it, not that it held nothing" || bad "message: $(cat "$t/err")"
-    chmod 644 "$t/tune.local"
+    chmod 644 "$t/bin/tune.local"
 fi
 no_tune_file
 
@@ -330,19 +348,17 @@ echo "== tuning: what this box runs, printed =="
 tune_file "PERSISTENT_CACHE=1
 MAX_CACHE_DISK=128G
 PLE_MEMORY=4G"
-o=$( cd "$t" && export HOME="$t/home"
-     env TUNE_LOCAL="$t/tune.local" PLE_MEMORY=8G sh "$ctl" tuning 2>"$t/terr" ); rc=$?
+o=$(ctl_tuning "PLE_MEMORY=8G"); rc=$?
 [ $rc -eq 0 ] && ok "tuning exits 0" || bad "tuning rc=$rc"
 printf '%s\n' "$o" | grep -q "^PLE_MEMORY=4G$" && ok "it prints the value in effect (the file's)" || bad "tuning: $o"
 printf '%s\n' "$o" | grep -q "^PLE_MEMORY=8G$" && bad "it printed the exported value as well: $o" || ok "each knob once, not both spellings"
 printf '%s\n' "$o" | grep -q "^PERSISTENT_CACHE=1$" && ok "and every knob the box sets" || bad "tuning: $o"
-printf '%s\n' "$o" | grep -q '=' || bad "tuning printed no NAME=value at all: $o"
-grep -q "$t/tune.local" "$t/terr" && ok "stderr names the file it read" || bad "stderr: $(cat "$t/terr")"
+printf '%s\n' "$o" | grep -q "^HOST=" && ok "and it names the bind address too, though no file can set it" || bad "tuning did not print HOST: $o"
+grep -q "$t/bin/tune.local" "$t/terr" && ok "stderr names the file it read" || bad "stderr: $(cat "$t/terr")"
 grep -q "PLE_MEMORY(exported '8G', file '4G')" "$t/terr" \
     && ok "and says out loud when the file overrode an export" || bad "stderr: $(cat "$t/terr")"
 no_tune_file
-o=$( cd "$t" && export HOME="$t/home"
-     env TUNE_LOCAL="$t/tune.local" sh "$ctl" tuning 2>"$t/terr" )
+ctl_tuning "" >/dev/null
 grep -q "does not exist" "$t/terr" && ok "with no file, it says there is none" || bad "stderr: $(cat "$t/terr")"
 
 echo "== a ready server is a no-op, bad tuning or not =="
@@ -360,7 +376,7 @@ while [ $i -lt 40 ] && ! curl -sf -m 1 "http://127.0.0.1:$PORT/ready" >/dev/null
     sleep 0.25; i=$((i + 1))
 done
 o=$( cd "$t" && export HOME="$t/home" PATH="$t/bin:$PATH"
-     env SPLASH_CMD=fake-modern MODEL=owner/model TUNE_LOCAL="$t/tune.local" PERSISTENT_CACHE=yes sh "$ctl" up "$PORT" 2>&1 )
+     env SPLASH_CMD=fake-modern MODEL=owner/model PERSISTENT_CACHE=yes sh "$ctl_run" up "$PORT" 2>&1 )
 rc=$?
 case "$o" in
     *"already ready"*) [ $rc -eq 0 ] && ok "tuning check is start-path only: no-op, exit 0" || bad "no-op rc=$rc: $o";;
@@ -370,12 +386,13 @@ kill "$ready_pid" 2>/dev/null; wait "$ready_pid" 2>/dev/null; ready_pid=''
 
 echo "== syntax and help =="
 sh -n "$ctl" && ok "sh -n splash-ctl" || bad "splash-ctl syntax"
-( export HOME="$t/home" TUNE_LOCAL="$t/tune.local"; sh "$ctl" help 2>/dev/null ) >"$t/help"
-for v in PERSISTENT_CACHE MAX_CACHE_DISK PLE_MEMORY ACTIVATIONS VERIFY_ROWS TUNE_LOCAL; do
+( export HOME="$t/home"; sh "$ctl_run" help 2>/dev/null ) >"$t/help"
+for v in PERSISTENT_CACHE MAX_CACHE_DISK PLE_MEMORY ACTIVATIONS VERIFY_ROWS; do
     grep -q "$v" "$t/help" && ok "help lists $v" || bad "help does not list $v"
 done
 grep -q "tune.local" "$t/help" && ok "help names the per-box value file" || bad "help: no tune.local section"
 grep -q "splash-ctl tuning" "$t/help" && ok "help lists the tuning command" || bad "help: no tuning command"
+grep -q "TUNE_LOCAL" "$t/help" && bad "help still documents a path override that no longer exists" || ok "help does not promise a path override (the knob was cut)"
 grep -q "VERIFY_ROWS" "$t/help" && grep -q "auto|all" "$t/help" \
     && ok "help gives VERIFY_ROWS its values" || bad "help: no values for VERIFY_ROWS"
 

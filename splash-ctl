@@ -127,26 +127,30 @@
 #                    run to run; auto is faster and lets them differ. Not
 #                    visible in /status.
 #
-# tune.local — this box's tuning values, gitignored beside models.local (the
-#                    same reason: hardware differs per box, so does what it
-#                    runs). One NAME=value per line; blank lines and '#' lines
-#                    skipped, blanks and a trailing CR trimmed, last line wins,
-#                    an empty value clears the knob. NAME is any var above
-#                    except the model selectors (MODEL, MODEL_DIR, MODEL_LOCAL,
-#                    MODEL_LIST, MMPROJ), which have their own per-box files in
-#                    their own format. Read AFTER the environment, so the file
-#                    wins over an exported var: the file is this box's standing
-#                    decision, an export is one shell's. To start against the
-#                    file once, edit the line or run with TUNE_LOCAL= (empty
-#                    disables the file). A line that is not a known NAME=value
-#                    is reported and skipped — a typo'd knob would otherwise
-#                    leave the box on the engine default while the file claims a
-#                    value, and every number taken afterwards would describe a
-#                    configuration nobody wrote. Bad lines never stop `stop` or
-#                    `status` (the port must always be freeable); they stop `up`.
-#   TUNE_LOCAL       path to that file, default tune.local next to the script.
-#                    `splash-ctl tuning` prints the values in effect and names
-#                    the file it read; `up` echoes them before it starts.
+# tune.local — this box's tuning values, gitignored beside the script (the same
+#                    reason as models.local: hardware differs per box, so does
+#                    what it runs). One NAME=value per line; blank lines and '#'
+#                    lines skipped, blanks and a trailing CR trimmed, last line
+#                    wins, an empty value clears the knob. NAME is a tuning var
+#                    from the list above, and NOT: the model selectors (MODEL,
+#                    MODEL_DIR, MODEL_LOCAL, MODEL_LIST, MMPROJ — their own files,
+#                    their own format), or the ones that decide WHO CAN REACH THIS
+#                    SERVER (HOST, ALLOWED_HOSTS) — those are the environment's,
+#                    so a one-off `HOST=127.0.0.1 splash-ctl up` never loses to a
+#                    line in a file. Read AFTER the environment, so the file wins
+#                    over an exported var: the file is this box's standing
+#                    decision, an export is one shell's. To start without the file
+#                    once, edit the line or move the file aside
+#                    (mv tune.local tune.local.off); there is no path override —
+#                    one name, next to the script, is one thing to look at. A line
+#                    that is not a known NAME=value is reported and skipped — a
+#                    typo'd knob would otherwise leave the box on the engine
+#                    default while the file claims a value, and every number taken
+#                    afterwards would describe a configuration nobody wrote. Bad
+#                    lines never stop `stop` or `status` (the port must always be
+#                    freeable); they stop `up`. `splash-ctl tuning` prints the
+#                    values in effect and names the file it read; `up` echoes them
+#                    before it starts.
 #
 # State lives in $HOME/Library/Logs/splash/ next to the server log:
 #   serve-<port>.log  server output (up writes it)
@@ -175,14 +179,21 @@ SPLASH_CTL_DIR=$(CDPATH= cd -- "$(dirname -- "$self")" && pwd)
 PORT="${SPLASH_PORT:-8100}"
 LOG_DIR="$HOME/Library/Logs/splash"
 
-# The tuning knobs the per-box file may set, in the order `tuning` prints them.
-# Model selection (MODEL, MODEL_DIR, MODEL_LOCAL, MODEL_LIST, MMPROJ) is not in
-# this list: those have their own per-box files (models.list / models.local) in
-# their own format, and a NAME=value line is the wrong place to write an
-# `owner/repo -> /abs/dir` mapping.
-TUNE_NAMES='SPLASH_CMD HOST ALLOWED_HOSTS DISABLE_ANE PREFILL_BOUND_MS DECODE_SHARE
+# The tuning knobs tune.local MAY set. Two things are deliberately not here:
+# model selection (MODEL, MODEL_DIR, MODEL_LOCAL, MODEL_LIST, MMPROJ — those have
+# their own per-box files in their own format, and a NAME=value line is the wrong
+# place for an `owner/repo -> /abs/dir` mapping), and NETWORK EXPOSURE (HOST,
+# ALLOWED_HOSTS): who can reach this server is what the environment says right
+# now, never what a file said once. A one-off `HOST=127.0.0.1 splash-ctl up` must
+# not lose to a line in a file.
+TUNE_NAMES='SPLASH_CMD DISABLE_ANE PREFILL_BOUND_MS DECODE_SHARE
             MAX_MEMORY MAX_CONTEXT PREFILL_MODE IDLE_RELEASE KV_FORMAT REASONING_EFFORT
             PERSISTENT_CACHE MAX_CACHE_DISK PLE_MEMORY ACTIVATIONS VERIFY_ROWS'
+
+# What `tuning` prints and `up` echoes: the file-settable knobs plus the two the
+# environment alone decides. A record of a start should name the bind address too,
+# even though no file can set it.
+TUNE_PRINT="$TUNE_NAMES HOST ALLOWED_HOSTS"
 
 # What the environment exported BEFORE the defaults below ran, kept per knob, so
 # "the file overrode an export" is reported against a real export and not
@@ -217,11 +228,11 @@ ACTIVATIONS="${ACTIVATIONS:-}"
 VERIFY_ROWS="${VERIFY_ROWS:-}"
 
 # Per-box tuning values, read AFTER the defaults above so a line of the file
-# wins over an exported var (see the tuning section of `splash-ctl help`).
-# `-`, not `:-`: an EXPLICITLY empty TUNE_LOCAL means "no file", and that is the
-# escape the refusal message below offers, so refilling the default here would
-# be a lie you could only discover by being locked out of your own start.
-TUNE_LOCAL="${TUNE_LOCAL-$SPLASH_CTL_DIR/tune.local}"
+# wins over an exported var (see the tuning section of `splash-ctl help`). There
+# is no path override for this file on purpose: one name, next to the script, is
+# one thing to look at, and `mv tune.local tune.local.off` is an escape that
+# cannot be misspelled into silently changing what the box runs.
+TUNE_LOCAL="$SPLASH_CTL_DIR/tune.local"
 TUNE_LOCAL_LINES=0
 TUNE_LOCAL_BAD=0
 TUNE_OVERRIDES=''
@@ -233,7 +244,6 @@ TUNE_OVERRIDES=''
 # tuning file, while `stop` and `status` still work (a box you cannot stop
 # because of a typo in a value file is a worse box).
 apply_tune_local() {
-    [ -n "$TUNE_LOCAL" ] || return 0
     [ -e "$TUNE_LOCAL" ] || return 0
     if [ ! -f "$TUNE_LOCAL" ] || [ ! -r "$TUNE_LOCAL" ]; then
         # Present but unreadable is the failure that otherwise looks exactly
@@ -281,11 +291,11 @@ apply_tune_local() {
     return 0
 }
 
-# NAME=value per knob that has a value in effect, in TUNE_NAMES order. Knobs the
+# NAME=value per knob that has a value in effect, in TUNE_PRINT order. Knobs the
 # box does not set are absent, which is the same statement as "the engine
 # default stands".
 tuning_pairs() {
-    for n in $TUNE_NAMES; do
+    for n in $TUNE_PRINT; do
         eval "v=\${$n:-}"
         [ -n "$v" ] && printf '%s=%s\n' "$n" "$v"
     done
@@ -679,7 +689,7 @@ do_up() {
     # log would say otherwise. `stop` / `status` ignore it (see the file's own
     # section in the help), so this is never what blocks freeing a port.
     [ "$TUNE_LOCAL_BAD" -eq 0 ] || {
-        echo "splash-ctl: refusing to start: $TUNE_LOCAL_BAD problem(s) in $TUNE_LOCAL (reported above). Fix the file, or run with TUNE_LOCAL= to ignore it." >&2
+        echo "splash-ctl: refusing to start: $TUNE_LOCAL_BAD problem(s) in $TUNE_LOCAL (reported above). Fix the file, or move it aside (mv tune.local tune.local.off) to start without it." >&2
         return 1
     }
     tune_check || return 1
@@ -827,9 +837,7 @@ do_model() {
 # to stderr, which a script discards and a terminal shows.
 do_tuning() {
     tuning_pairs
-    if [ -z "$TUNE_LOCAL" ]; then
-        echo "file   disabled (TUNE_LOCAL is empty)" >&2
-    elif [ -f "$TUNE_LOCAL" ]; then
+    if [ -f "$TUNE_LOCAL" ]; then
         echo "file   $TUNE_LOCAL ($TUNE_LOCAL_LINES value line(s) applied, $TUNE_LOCAL_BAD ignored)" >&2
     elif [ -e "$TUNE_LOCAL" ]; then
         # Exists, is not a regular file: the same statement apply_tune_local made
