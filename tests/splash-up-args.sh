@@ -1,10 +1,18 @@
 #!/bin/sh
-# tests/splash-up-args.sh — splash-up reads its arguments before it acts.
+# tests/splash-up-args.sh — splash-up reads its arguments before it acts, and
+# only acts on them at the end.
 #
-# Gate for roadmap id SU1. `splash-up --help` used to run the whole launch:
-# mint a key, re-point this box's models.json row, and RESTART the engine when
-# the resident model was not the one it resolved — and only then hand the flag
-# to pi. Asking how to use the launcher was the thing that ran it.
+# Gates for roadmap ids SU1 and SU4. `splash-up --help` used to run the whole
+# launch: mint a key, re-point this box's models.json row, and RESTART the engine
+# when the resident model was not the one it resolved — and only then hand the
+# flag to pi. Asking how to use the launcher was the thing that ran it.
+#
+# SU4 is the other half: the script ended in `exec pi`, so the everyday command
+# for "bring this engine up" bundled a session nobody asked for. Now the
+# PRESENCE of an argument is the request for a session: no arguments means stop
+# once the engine is verified (and print the `pi` line that would start one), any
+# argument means exec pi with them. Nothing here asserts a pi verb on a
+# no-argument run, and one group pins that no-argument runs never issue one.
 #
 # Nothing here touches a real engine, a real key store, or the real
 # ~/.pi/agent/models.json: splash-ctl and pi are fakes in a fixture bin, and
@@ -132,6 +140,7 @@ run() {
         CTL_LOG="$box/ctl.log" PI_LOG="$box/pi.log" CURL_LOG="$box/curl.log" \
         PORT="$PORT" \
         ${MODEL:+MODEL="$MODEL"} \
+        ${THINKING:+THINKING="$THINKING"} \
         ${FAKE_STATUS_MODEL:+FAKE_STATUS_MODEL="$FAKE_STATUS_MODEL"} \
         ${FAKE_STATUS_PORT:+FAKE_STATUS_PORT="$FAKE_STATUS_PORT"} \
         ${FAKE_RESTART_MODEL:+FAKE_RESTART_MODEL="$FAKE_RESTART_MODEL"} \
@@ -175,8 +184,9 @@ verbs | grep -q '^restart ' && bad "RESTARTED a running engine nobody asked to s
 [ "$(row_id)" = "$LIVE_MODEL" ] && ok "the models.json row names what is actually resident, not the box default" \
                                 || bad "row id is $(row_id), expected $LIVE_MODEL"
 sampling_kept && ok "hand-authored sampling survived the launch" || bad "sampling was dropped"
-grep -qx -- "--model" "$box/pi.log" && grep -qx "$LIVE_MODEL" "$box/pi.log" \
-    && ok "pi started on the resident model" || bad "pi argv: $(tr '\n' ' ' <"$box/pi.log")"
+[ ! -f "$box/pi.log" ] && ok "SU4: a launch with NO arguments issues no pi verb — it stops at the engine" \
+                       || bad "pi ran on a no-argument launch: $(tr '\n' ' ' <"$box/pi.log")"
+case "$out" in *"pi --provider Splash --model '$LIVE_MODEL'"*) ok "and it prints the pi line that would start the session";; *) bad "no pi line printed: $out";; esac
 
 echo "== naming a model still switches, deliberately =="
 live_up "$LIVE_MODEL"
@@ -197,7 +207,8 @@ verbs | grep -q '^up ' && ok "the server was started" || bad "no up verb: $(verb
 verbs | grep -q '^restart ' && bad "restarted a server that was not running" || ok "no restart needed"
 [ "$(row_id)" = "$BOX_DEFAULT" ] && ok "box default (first models.list entry) served and declared" \
                                 || bad "row id is $(row_id), expected $BOX_DEFAULT"
-grep -qx "$BOX_DEFAULT" "$box/pi.log" && ok "pi started on the box default" || bad "pi argv: $(tr '\n' ' ' <"$box/pi.log")"
+[ ! -f "$box/pi.log" ] && ok "no pi verb on a no-argument launch, even a fresh one" \
+                       || bad "pi ran: $(tr '\n' ' ' <"$box/pi.log")"
 
 echo "== an engine that ANSWERS with no lock keeps its model =="
 # The hole the lock alone leaves: readiness is `curl /ready`, not the lock file,
@@ -279,6 +290,29 @@ run --continue --mode json >/dev/null
 grep -qx -- "--continue" "$box/pi.log" && grep -qx -- "--mode" "$box/pi.log" \
     && ok "splash-up --continue --mode json forwards both (splash-up takes no flags of its own)" \
     || bad "pi argv: $(tr '\n' ' ' <"$box/pi.log")"
+grep -qx -- "--provider" "$box/pi.log" && grep -qx "Splash" "$box/pi.log" \
+    && ok "an argument IS the request for a session: pi is exec'd on this provider" \
+    || bad "pi argv: $(tr '\n' ' ' <"$box/pi.log")"
+grep -qx -- "--model" "$box/pi.log" \
+    && ok "...and on the model the engine was just verified to serve" \
+    || bad "pi argv: $(tr '\n' ' ' <"$box/pi.log")"
+
+echo "== the launcher does not pick a thinking level =="
+# THINKING is gone (SU4): `pi --thinking ${THINKING:-medium}` on every launch
+# overrode this session's own thinking setting, and the engine's default is the
+# engine's to declare (its /v1/models `reasoning` object), not this script's to
+# invent. An exported THINKING must change nothing in what pi is handed.
+no_live
+out=$(export THINKING=high; run --continue)
+grep -qx -- "--thinking" "$box/pi.log" \
+    && bad "the launcher still passes --thinking: $(tr '\n' ' ' <"$box/pi.log")" \
+    || ok "no --thinking in pi's argv (pi and models.json own the level)"
+case "$out" in *"high"*) bad "THINKING still reaches the output: $out";; *) ok "and an exported THINKING is inert";; esac
+no_live
+out=$(export THINKING=high; run)
+grep -qx -- "--thinking" "$box/pi.log" 2>/dev/null && bad "THINKING resurrected a pi exec on a no-argument run" \
+                                                   || ok "...and it does not turn a bare launch into a session"
+unset THINKING
 
 echo "== a flag splash-up does not have is pi's, not a model choice =="
 # The typo case that started this: an unknown --flag must not be read as a

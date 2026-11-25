@@ -1,5 +1,5 @@
 <!-- budget: ≤ 400 lines / 13 KB — read whole by whoever adopts or debugs a box: it is the
-     whole outward interface of the scripts beside it. At 206 / 12.5 KB → ok, thin (450 B of
+     whole outward interface of the scripts beside it. At 207 / 12.7 KB → ok, thin (300 B of
      headroom): the next ruling here is an eviction, not an addition. Check: ~/.pi/scripts/doc-budget -->
 
 # splash-tel
@@ -33,9 +33,9 @@ and prints the next step. Idempotent — re-run after a `git pull`.
 ## Daily use
 
 ```sh
-splash-up                # start the server if needed, wire pi to it, exec pi
+splash-up                # engine up + verified; prints the pi line, then exits
 splash-up CTX=128K       # same, at a 128K context limit
-THINKING=high splash-up  # more thinking budget
+splash-up --continue     # ANY argument also execs pi, with your args
 splash-ctl status        # is the server up? (default port 8100)
 splash-ctl stop          # graceful stop: SIGINT -> TERM -> KILL
 splash-ctl restart       # stop + up
@@ -119,7 +119,7 @@ that started it — manage it with `splash-ctl`, not the terminal.
 | `ACTIVATIONS` | engine `auto` | `auto` = 8-bit activations where the GPU doubles that (M5+); `bf16` for evaluations and bf16 parity. Not in `/status` |
 | `VERIFY_ROWS` | engine `auto` | `all` makes greedy and seeded outputs repeat run to run; `auto` is faster. Not in `/status` |
 | `tune.local` *(a file, not a var)* | `<repo checkout>/tune.local`, gitignored | **the per-box values**: one `NAME=value` per line for the engine knobs above, read *after* the environment so the file wins over an export — the file is the box's standing decision, an export is one shell's. Not settable from it: the model selectors (their own files, their own format) and `HOST` / `ALLOWED_HOSTS` — who can reach this server is the environment's, so `HOST=127.0.0.1 splash-ctl up` always wins. To start without it once, move it aside (`mv tune.local tune.local.off`); there is no path override. `splash-ctl tuning` prints what is in effect; `splash-ctl help` has the format |
-| `THINKING` | medium | pi thinking level |
+| `THINKING` | — | **gone** (SU4): pi's setting and `models.json` pick the level; the engine declares its own default in `/v1/models` |
 
 ## Remote access (tailnet)
 
@@ -194,7 +194,8 @@ from a local probe.
 
 - `setup.sh` — one-shot install / update (engine + scripts) for a fresh Mac
 - `splash-ctl` — server control: up / model / status / stop / restart / logs / key
-- `splash-up` — the everyday launcher: server + models.json + `exec pi`
+- `splash-up` — the everyday launcher: server + models.json; execs pi only when
+  it is given arguments
 - `splash-tel` — live /status + /metrics dashboard
 - `splash-webui` — loopback-only telemetry page (port + 1): the same fields
   as `splash-tel` plus sparklines, a log tail, and Stop/Restart buttons.

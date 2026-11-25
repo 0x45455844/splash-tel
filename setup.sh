@@ -86,7 +86,8 @@ esac
 if command -v pi >/dev/null 2>&1; then
     echo "    pi found: $(pi --version 2>/dev/null | head -n 1 || echo installed)"
 else
-    echo "    note: pi not found in PATH. Install it first if you want splash-up:"
+    echo "    note: pi not found in PATH. Install it first if you want splash-up"
+    echo "          to start a session (with no arguments it only brings the engine up):"
     echo "              npm install -g @earendil-works/pi-coding-agent"
 fi
 
@@ -97,10 +98,14 @@ Done. What to do next (fresh terminal):
 
   1. splash-up            -> picks the model, starts the server (first run
                              downloads the model + DFlash2 draft: be patient,
-                             it can take a while), then execs pi on it.
+                             it can take a while), verifies what the port
+                             answers for, and prints the `pi` line that starts
+                             a session on it. Hand it arguments
+                             (`splash-up --continue`) and it execs pi for you.
 
   Day-to-day:
-    splash-up              start pi on the splash model
+    splash-up              bring the engine up on this box's model
+                           (with arguments: and start pi on it)
     splash-ctl status      is the server up?
     splash-ctl stop        stop the server (frees the ~20 GB+ of model memory)
     splash-ctl logs        watch the serve log
