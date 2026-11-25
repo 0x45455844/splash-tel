@@ -107,10 +107,20 @@ printf 'resolved\tmodel=%s\tport=%s\tkey=%s\n' "$model" "$port" "$key" >>"$CHILD
 [ -z "${FAKE_CHILD_GATE:-}" ] || : >"$FAKE_CHILD_GATE"
 case "${FAKE_CHILD_MODE:-refuse}" in
     serve)
-        # exec, so the pid `up` recorded IS the server: a wrapper that leaves the
-        # engine as its own child would keep the port open after `stop_child`.
         set -- --port "$port" --key "$key" --model "$model"
         [ -z "${FAKE_CHILD_LATE:-}" ] || set -- "$@" --models-late "$FAKE_CHILD_LATE"
+        if [ -n "${FAKE_CHILD_LIFE:-}" ]; then
+            # The POST-READY crash: the port answers, and then the process `up`
+            # started dies. Serve mode otherwise execs, so the child could never
+            # die on its own and that path was untestable (R2-F1).
+            python3 "$FAKE_ENGINE" "$@" & eng=$!
+            sleep "$FAKE_CHILD_LIFE"
+            kill -KILL "$eng" 2>/dev/null
+            echo "error: engine went away after ready (fake crash)" >&2
+            exit 1
+        fi
+        # exec, so the pid `up` recorded IS the server: a wrapper that leaves the
+        # engine as its own child would keep the port open after `stop_child`.
         exec python3 "$FAKE_ENGINE" "$@" ;;
     refuse) echo "error: Splash is already serving (PID 99999, model $model, port $port, host 0.0.0.0, phase ready); stop it with Ctrl+C first, or serve on another --port" >&2 ;;
 esac
@@ -349,6 +359,26 @@ case "$out" in *"server ready on :$PORT"*) ok "and it ends with the verified suc
 case "$out" in *"did not answer /v1/models"*) bad "gave up on the lag instead of waiting it out";; *) ok "no premature refusal";; esac
 stop_child
 unset FAKE_CHILD_MODE FAKE_CHILD_LATE
+
+group "an engine that dies after /ready, while the launcher is still waiting"
+# The grace window is exactly where a post-ready crash shows up: the port answered
+# /ready and never answers /v1/models. The report must name the death it can see
+# (with the log tail) rather than blame the port, and it must not sit out the whole
+# 15 s to find that out (R2-F1).
+export MODEL="$OURS" FAKE_CHILD_MODE=serve FAKE_CHILD_LATE=999 FAKE_CHILD_LIFE=3
+t_crash=$(date +%s)
+out=$(run); rc=$?
+elapsed=$(( $(date +%s) - t_crash ))   # NOT $t0: that one is the suite's clock for group()
+echo "$out" | tail -3 | sed 's/^/  | /'
+[ "$rc" -ne 0 ] && ok "exit non-zero for an engine that died after ready ($rc)" \
+                || bad "claimed success for a dead engine: $out"
+case "$out" in *"is gone"*) ok "names the launch's own dead engine";; *) bad "mislabelled: $out";; esac
+case "$out" in *"did not answer /v1/models"*) bad "blamed the port for a death it could see";; *) ok "not reported as a port that will not answer";; esac
+case "$out" in *"last log lines"*) ok "and brings the log tail with it";; *) bad "no log tail: $out";; esac
+[ "$elapsed" -le 10 ] && ok "gave up after ${elapsed}s, not the full grace window" \
+                      || bad "sat out the grace (${elapsed}s) before naming the death"
+stop_child
+unset FAKE_CHILD_MODE FAKE_CHILD_LATE FAKE_CHILD_LIFE
 
 group "an ask with no variant is answered by the variant the engine picked"
 hold "$OURS" "$OUR_KEY"

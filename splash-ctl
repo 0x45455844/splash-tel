@@ -670,16 +670,34 @@ PYEOF
 # healthy — measured on 1.7.2 both answer together, so this window has never been
 # seen on this box, and a false refusal is the expensive error). REFUSED and a
 # mismatching id are stable facts: they are never retried.
+#
+# $2 = the pid this launch started. An engine that crashes AFTER /ready shows up
+# inside exactly this window, and the useful report is "the child is gone" with the
+# log tail, not "the port did not answer": the loop therefore re-checks the child
+# on every retry and returns 3 when it dies mid-wait.
+#
+# The grace is bounded by the CLOCK, not by an attempt count: each read can itself
+# take its full 5 s timeout, so "8 attempts x 2 s" was a promise of 15 s that could
+# cost 54. Prints the id on success — the caller captures it, no shared global.
 served_ask() {
-    sa_grace=${1:-0}
-    i=0
+    sa_grace=${1:-0}; sa_child=${2:-}
+    sa_deadline=$(( $(date +%s) + 15 ))
     while :; do
         got=$(served_model); sa_rc=$?
-        [ "$sa_rc" -ne 2 ] && return "$sa_rc"
+        [ "$sa_rc" -eq 0 ] && { printf '%s\n' "$got"; return 0; }
+        [ "$sa_rc" -eq 1 ] && return 1
+        [ -n "$sa_child" ] && ! child_alive "$sa_child" && return 3
         [ "$sa_grace" -eq 0 ] && return 2
-        i=$((i + 1)); [ $i -ge 8 ] && return 2   # 8 x 2s = 15 s, then believe it
+        [ "$(date +%s)" -ge "$sa_deadline" ] && return 2
         sleep 2
     done
+}
+
+# The one report that names the launch's own dead engine, with the log the engine
+# left behind — the incident's refusal line lives there and is useless unread.
+child_gone() {
+    echo "splash-ctl: the engine this launch started (pid $1) is gone; last log lines:" >&2
+    [ -f "$LOG_FILE" ] && tail -15 "$LOG_FILE" >&2
 }
 
 # Did THIS launch get the engine it asked for? $1 = the model id it was told to
@@ -694,11 +712,14 @@ served_ask() {
 verify_up() {
     want=$1 child=$2 grace=${3:-0}
     if [ -n "$child" ] && ! child_alive "$child"; then
-        echo "splash-ctl: the engine this launch started (pid $child) is gone; last log lines:" >&2
-        [ -f "$LOG_FILE" ] && tail -15 "$LOG_FILE" >&2
+        child_gone "$child"
         return 1
     fi
-    served_ask "$grace"; rc=$?
+    got=$(served_ask "$grace" "$child"); rc=$?
+    if [ "$rc" -eq 3 ]; then
+        child_gone "$child"
+        return 1
+    fi
     if [ "$rc" -eq 1 ]; then
         echo "splash-ctl: :$PORT refuses our API key on /v1/models, so what it serves cannot be verified — not reporting ready, and not restarting it. Something holds this port that was not started with this key (a server started by hand, or one launched before its key file existed). 'splash-ctl status' names the pid; stop it by hand if it is yours." >&2
         return 1
