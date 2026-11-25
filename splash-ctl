@@ -1,9 +1,15 @@
 #!/bin/sh
 # splash-ctl — manage the Splash server (pure server control, no pi).
 #
-#   splash-ctl up      [PORT]   start the server if not ready, wait until
-#                               /ready answers, and exit; tuning env vars below
-#                               (server always runs with its per-port API key)
+#   splash-ctl up      [PORT]   start the server if not ready and exit; tuning
+#                               env vars below (server always runs with its
+#                               per-port API key). Success is the engine
+#                               answering GET /v1/models, with that key, for
+#                               the model it was told to serve — NOT /ready,
+#                               which needs no key and answers for whoever
+#                               holds the port. A port answering for another
+#                               id is refused, never restarted: it is not
+#                               this launch's engine to switch.
 #   splash-ctl model   [PORT]   print the model id `up` would start, the local
 #                               directory behind it (models.local) or Hub, and
 #                               the vision projector it would pass — resolves
@@ -383,6 +389,20 @@ api_key_for() {
     cat "$key_file"
 }
 
+# The non-minting form of the same read — the `key --show` rule, for code that
+# only needs to ASK the engine something. A reader that generates would create a
+# key the running server was never handed, and every request after it would 401
+# looking like a wrong password. `up`'s verification runs through here.
+api_key_show() {
+    require_key_name "$PORT" || return 1
+    if [ -n "${SPLASH_API_KEY:-}" ]; then
+        printf '%s\n' "$SPLASH_API_KEY"
+        return 0
+    fi
+    [ -s "$KEY_DIR/$PORT" ] || return 1
+    cat "$KEY_DIR/$PORT"
+}
+
 # The model this port last served: the engine launcher writes
 # ~/Library/Application Support/Splash/runtime/serve-<port>.lock at start,
 # and the file survives a clean stop — so a restart without MODEL comes back
@@ -603,7 +623,96 @@ find_pid() {
     return 1
 }
 
+# Readiness only: "is some process answering on this port". It is NOT the
+# success test of a launch — see verify_up. /ready is one of the two routes that
+# need no key (HOST binds 0.0.0.0 on purpose, README § Network), so it cannot
+# say which weights are behind it: measured on 1.7.2, /ready answers 200 with no
+# key while /v1/models answers 401.
 ready() { curl -sf -m 2 "$BASE_URL/ready" >/dev/null 2>&1; }
+
+# What this port ANSWERS FOR, authenticated. Three answers, and the last two are
+# different events (roadmap SU3): a refusal means something IS there and our key
+# is not its key, which is not the same as nobody home.
+#   0  id on stdout — the engine answered for a model
+#   1  REFUSED     — 401/403, or no key file to ask with
+#   2  UNANSWERED  — no connection, no model row, unparseable body
+served_model() {
+    key=$(api_key_show) || return 1
+    python3 - "$BASE_URL" "$key" <<'PYEOF' 2>/dev/null
+import json, sys, urllib.error, urllib.request
+base, key = sys.argv[1], sys.argv[2]
+req = urllib.request.Request(base + "/v1/models",
+                             headers={"Authorization": "Bearer " + key})
+try:
+    with urllib.request.urlopen(req, timeout=5) as resp:
+        rows = json.load(resp).get("data") or []
+except urllib.error.HTTPError as exc:
+    sys.exit(1 if exc.code in (401, 403) else 2)
+except Exception:
+    sys.exit(2)
+sid = (rows[0].get("id") or "") if rows else ""
+if not sid:
+    sys.exit(2)
+sys.stdout.write(sid)
+PYEOF
+}
+
+# Did THIS launch get the engine it asked for? $1 = the model id it was told to
+# serve ("" = nobody named one, so there is no claim to falsify and only the
+# authentication is checked), $2 = the pid it started ("" on the already-ready
+# path, where this script started nothing).
+#
+# Prints the verified id on stdout and returns 0; prints why not on stderr and
+# returns 1. Issues no restart: the one verb that would "fix" a port answering
+# for another id is the verb that kills whoever is serving on it.
+verify_up() {
+    want=$1 child=$2
+    if [ -n "$child" ] && ! child_alive "$child"; then
+        echo "splash-ctl: the engine this launch started (pid $child) is gone; last log lines:" >&2
+        [ -f "$LOG_FILE" ] && tail -15 "$LOG_FILE" >&2
+        return 1
+    fi
+    got=$(served_model); rc=$?
+    if [ "$rc" -eq 1 ]; then
+        echo "splash-ctl: :$PORT refuses our API key on /v1/models, so what it serves cannot be verified — not reporting ready, and not restarting it. Something holds this port that was not started with this key (a server started by hand, or one launched before its key file existed). 'splash-ctl status' names the pid; stop it by hand if it is yours." >&2
+        return 1
+    fi
+    if [ "$rc" -ne 0 ]; then
+        echo "splash-ctl: :$PORT did not answer /v1/models with a model id — not reporting ready (log: $LOG_FILE)" >&2
+        return 1
+    fi
+    if [ -n "$want" ] && ! ids_match "$want" "$got"; then
+        holder=$(listener_pid)
+        echo "splash-ctl: :$PORT answers for '$got', not the '$want' this launch asked for${holder:+ (held by pid $holder)} — not reporting ready, and not restarting it: that engine is not ours to switch. Stop it with 'splash-ctl stop $PORT', or serve on another port." >&2
+        return 1
+    fi
+    printf '%s\n' "$got"
+}
+
+# Is the process this script started still running? `kill -0` is not that
+# question: it asks "is this pid in the process table", and a child that has
+# already exited stays there as a zombie until this script reaps it — so
+# `kill -0` answers "alive" about a process that died two seconds ago. The
+# incident's child exited behind an answering port and the launcher could not
+# see it die.
+child_alive() {
+    [ -n "${1:-}" ] || return 1
+    kill -0 "$1" 2>/dev/null || return 1
+    case "$(ps -o state= -p "$1" 2>/dev/null | tr -d ' ')" in
+        ''|Z*) return 1 ;;
+    esac
+    return 0
+}
+
+# Ids are compared as strings, with one allowance: an ask with NO variant
+# ("owner/repo") is answered by the engine with the variant it resolved, and
+# those are the weights that were asked for. A variant that differs is a
+# different file on disk and a real mismatch.
+ids_match() {
+    [ "$1" = "$2" ] && return 0
+    case "$1" in *:*) return 1 ;; esac
+    case "$2" in "$1":*) return 0 ;; *) return 1 ;; esac
+}
 
 # Engine launcher: $SPLASH_CMD if set, else auto-detect. `splash` is the
 # native engine (M3+); `splash-m1` is the port for M2. Needed only to start
@@ -676,10 +785,19 @@ tune_check() {
 
 do_up() {
     engine=$(resolve_engine start) || return 1
+    # What the CALLER named, captured before resolve_model fills MODEL in from
+    # the runtime lock: verification compares against what this launch was told
+    # to serve, and an id this script inferred from a lock file is not an ask.
+    want_model="${MODEL:-}"
     MODEL=$(resolve_model "$PORT")
     if ready; then
-        m=$(last_served_model "$PORT")
-        echo "server already ready on :$PORT${m:+ (model $m)}"
+        # Nothing was started here, so there is no child to check — but the
+        # ready line is still a claim, and it used to be made from /ready plus
+        # the lock file: "does this port answer" plus "what did it last serve".
+        # Ask the engine instead, and refuse rather than print a ready line for
+        # weights this launch did not verify.
+        served=$(verify_up "$want_model" "") || return 1
+        echo "server ready on :$PORT (serving $served, verified)"
         launch_webui
         return 0
     fi
@@ -761,7 +879,7 @@ do_up() {
     i=0
     while [ $i -lt 900 ]; do  # up to 15 minutes: first load includes download/build
         if ready; then up_ready=1; break; fi
-        if ! kill -0 "$server_pid" 2>/dev/null; then
+        if ! child_alive "$server_pid"; then
             echo
             echo "splash-ctl: server process died; last log lines:" >&2
             tail -15 "$LOG_FILE" >&2
@@ -773,7 +891,16 @@ do_up() {
     done
     echo
     [ $up_ready -eq 1 ] || { echo "splash-ctl: server not ready after 15 minutes; see $LOG_FILE" >&2; exit 1; }
-    echo "server ready on :$PORT"
+    # /ready answering is not the end of the launch. The child can die on the way
+    # (a port that is already taken makes it print "error: Splash is already
+    # serving (PID …)" and exit), and /ready then answers for the OTHER engine:
+    # measured live, both lines landed in the serve log at the same second —
+    # `Ready · …Q6_K_XL` from the orphan and the refusal from this child — while
+    # `up` printed "server ready on :8100" for a model it never served. The
+    # child was only ever checked on the not-ready branch, so a child that died
+    # behind an answering port was invisible.
+    served=$(verify_up "$MODEL" "$server_pid") || exit 1
+    echo "server ready on :$PORT (serving $served, verified)"
     launch_webui
 }
 

@@ -28,6 +28,7 @@ t=$(mktemp -d "$repo/.scratch/model-dir.XXXXXX") || exit 1
 ready_pid=''
 cleanup() {
     [ -n "$ready_pid" ] && kill "$ready_pid" 2>/dev/null
+    [ -f "$t/ready.pid" ] && kill "$(cat "$t/ready.pid" 2>/dev/null)" 2>/dev/null
     rm -rf "$t"
 }
 trap cleanup EXIT INT TERM
@@ -312,35 +313,47 @@ a=$(mkargs fake-splash proj/with "$t/has space")
 case "|$a|" in *"|--mmproj|"*) bad "carried a projector onto other weights: $a";; *) ok "...and does not carry it onto other weights";; esac
 
 echo "== a ready server is a no-op, MODEL_DIR or not =="
-cat >"$t/ready-fake.py" <<'PY'
-import sys, http.server
-class H(http.server.BaseHTTPRequestHandler):
-    def do_GET(self):
-        self.send_response(200); self.end_headers(); self.wfile.write(b"ok\n")
-    def log_message(self, *a): pass
-http.server.HTTPServer(("127.0.0.1", int(sys.argv[1])), H).serve_forever()
-PY
-python3 "$t/ready-fake.py" "$PORT" & ready_pid=$!
-i=0
-while [ $i -lt 40 ] && ! curl -sf -m 1 "http://127.0.0.1:$PORT/ready" >/dev/null 2>&1; do
-    sleep 0.25; i=$((i + 1))
-done
+# The stub answers /v1/models for the model the run asks for, on this box's key.
+# `up` on a ready server now VERIFIES what is served (roadmap SU4) instead of
+# trusting a keyless /ready: a stub that only answers /ready reads as a port that
+# will not authenticate, and this group would be testing the verification
+# instead of the no-op it means to pin. tests/fake_engine.py is the shared stub
+# and it answers both routes the way the engine does.
+ready_key=ready-fake-key
+mkdir -p "$t/home/Library/Application Support/Splash/api-keys"
+printf '%s\n' "$ready_key" >"$t/home/Library/Application Support/Splash/api-keys/$PORT"
 run_up() {
     ( cd "$t" && export HOME="$t/home" PATH="$t/bin:$PATH"
       env SPLASH_CMD=fake-splash MODEL="$1" MODEL_LOCAL="$t/models.local" MODEL_DIR="${2:-}" \
       sh "$ctl" up "$PORT" 2>&1 )
 }
-o=$(run_up owner/unmapped "$t/nope"); rc=$?
+# ready_up <model> [model_dir] — hold the port with a stub serving <model>, run
+# `up` against it, then let go; echoes `up`'s output, returns its exit status.
+ready_up() {
+    python3 "$repo/tests/fake_engine.py" --port "$PORT" --key "$ready_key" \
+        --model "$1" >>"$t/ready.log" 2>&1 &
+    ready_pid=$!; printf '%s\n' "$ready_pid" >"$t/ready.pid"
+    i=0
+    while [ $i -lt 40 ] && ! curl -sf -m 1 -H "Authorization: Bearer $ready_key" \
+            "http://127.0.0.1:$PORT/v1/models" >/dev/null 2>&1; do
+        sleep 0.25; i=$((i + 1))
+    done
+    run_up "$1" "${2:-}"
+    rc=$?
+    kill "$ready_pid" 2>/dev/null; wait "$ready_pid" 2>/dev/null
+    ready_pid=''; rm -f "$t/ready.pid"
+    return $rc
+}
+o=$(ready_up owner/unmapped "$t/nope"); rc=$?
 case "$o" in
-    *"already ready"*) [ $rc -eq 0 ] && ok "bad MODEL_DIR on a ready server: no-op, exit 0" || bad "no-op rc=$rc: $o";;
+    *"server ready on :$PORT"*) [ $rc -eq 0 ] && ok "bad MODEL_DIR on a ready server: no-op, exit 0" || bad "no-op rc=$rc: $o";;
     *) bad "expected no-op, got: $o";;
 esac
-o=$(run_up owner/empty-dir "")
+o=$(ready_up owner/empty-dir ""); rc=$?
 case "$o" in
-    *"already ready"*) ok "empty-dir mapping on a ready server: no note, no-op";;
+    *"server ready on :$PORT"*) ok "empty-dir mapping on a ready server: no note, no-op";;
     *) bad "expected no-op: $o";;
 esac
-kill "$ready_pid" 2>/dev/null; wait "$ready_pid" 2>/dev/null; ready_pid=''
 
 echo "== syntax and help =="
 sh -n "$ctl" && ok "sh -n splash-ctl" || bad "splash-ctl syntax"

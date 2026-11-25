@@ -41,6 +41,7 @@ t=$(mktemp -d "$repo/.scratch/tuning-args.XXXXXX") || exit 1
 ready_pid=''
 cleanup() {
     [ -n "$ready_pid" ] && kill "$ready_pid" 2>/dev/null
+    [ -f "$t/ready.pid" ] && kill "$(cat "$t/ready.pid" 2>/dev/null)" 2>/dev/null
     rm -rf "$t"
 }
 trap cleanup EXIT INT TERM
@@ -378,27 +379,29 @@ ctl_tuning "" >/dev/null
 grep -q "does not exist" "$t/terr" && ok "with no file, it says there is none" || bad "stderr: $(cat "$t/terr")"
 
 echo "== a ready server is a no-op, bad tuning or not =="
-cat >"$t/ready-fake.py" <<'PY'
-import sys, http.server
-class H(http.server.BaseHTTPRequestHandler):
-    def do_GET(self):
-        self.send_response(200); self.end_headers(); self.wfile.write(b"ok\n")
-    def log_message(self, *a): pass
-http.server.HTTPServer(("127.0.0.1", int(sys.argv[1])), H).serve_forever()
-PY
-python3 "$t/ready-fake.py" "$PORT" & ready_pid=$!
+# The stub answers /v1/models for the model this run asks for, on this box's
+# key: `up` on a ready server now VERIFIES what is served (roadmap SU4) instead
+# of trusting a keyless /ready, so a /ready-only stub would make this group test
+# the verification rather than the start-path rule it pins.
+ready_key=ready-fake-key
+mkdir -p "$t/home/Library/Application Support/Splash/api-keys"
+printf '%s\n' "$ready_key" >"$t/home/Library/Application Support/Splash/api-keys/$PORT"
+python3 "$repo/tests/fake_engine.py" --port "$PORT" --key "$ready_key" \
+    --model owner/model >>"$t/ready.log" 2>&1 &
+ready_pid=$!; printf '%s\n' "$ready_pid" >"$t/ready.pid"
 i=0
-while [ $i -lt 40 ] && ! curl -sf -m 1 "http://127.0.0.1:$PORT/ready" >/dev/null 2>&1; do
+while [ $i -lt 40 ] && ! curl -sf -m 1 -H "Authorization: Bearer $ready_key" \
+        "http://127.0.0.1:$PORT/v1/models" >/dev/null 2>&1; do
     sleep 0.25; i=$((i + 1))
 done
 o=$( cd "$t" && export HOME="$t/home" PATH="$t/bin:$PATH"
      env SPLASH_CMD=fake-modern MODEL=owner/model PERSISTENT_CACHE=yes sh "$ctl_run" up "$PORT" 2>&1 )
 rc=$?
 case "$o" in
-    *"already ready"*) [ $rc -eq 0 ] && ok "tuning check is start-path only: no-op, exit 0" || bad "no-op rc=$rc: $o";;
+    *"server ready on :$PORT"*) [ $rc -eq 0 ] && ok "tuning check is start-path only: no-op, exit 0" || bad "no-op rc=$rc: $o";;
     *) bad "expected a no-op on a ready server, got: $o";;
 esac
-kill "$ready_pid" 2>/dev/null; wait "$ready_pid" 2>/dev/null; ready_pid=''
+kill "$ready_pid" 2>/dev/null; wait "$ready_pid" 2>/dev/null; ready_pid=''; rm -f "$t/ready.pid"
 
 echo "== syntax and help =="
 sh -n "$ctl" && ok "sh -n splash-ctl" || bad "splash-ctl syntax"

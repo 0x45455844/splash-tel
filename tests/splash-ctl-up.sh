@@ -1,0 +1,316 @@
+#!/bin/sh
+# tests/splash-ctl-up.sh — `up` claims success only for the engine it verified.
+#
+# Gate for roadmap id SU4. `do_up()`'s only success test used to be a keyless
+# `GET /ready` — "does this port answer" — and it never asked "does it answer
+# for the model I was told to serve"; its own child was checked with `kill -0`
+# only on the NOT-ready branch. Live, a `kill -9` left the 27B loading on
+# :8100; the next `up` launched a second engine, the orphan became ready first,
+# and the serve log put both lines in the same second — `Ready · …Q6_K_XL` from
+# the orphan, `error: Splash is already serving (PID 10197, …)` from this child
+# — while `up` printed `server ready on :8100` for a model it never served.
+#
+# The fixture is a FAKE engine on a REAL socket, because the bug is exactly that
+# two questions have two answers: /ready (no key, answers for whoever holds the
+# port) and /v1/models (keyed, names the weights). Stubbing the probe would stub
+# the thing under test. Nothing here touches a real engine, the real key store,
+# or ~/Library/Logs/splash: HOME points into the fixture and SPLASH_CMD at a
+# fake launcher.
+
+set -u
+
+here=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+repo=$(dirname -- "$here")
+scratch=$(mktemp -d "${TMPDIR:-/tmp}/splash-ctl-up.XXXXXX")
+box=$scratch/box
+runtime="$box/home/Library/Application Support/Splash/runtime"
+keys="$box/home/Library/Application Support/Splash/api-keys"
+logdir="$box/home/Library/Logs/splash"
+pidfile="$logdir/serve-port.pid"   # rewritten below once PORT is known
+mkdir -p "$runtime" "$keys" "$box/bin" "$logdir"
+
+cleanup() {
+    [ -f "$scratch/all.pids" ] && while read -r p; do kill -KILL "$p" 2>/dev/null; done <"$scratch/all.pids"
+    rm -rf "$scratch"
+}
+trap 'cleanup' EXIT INT TERM
+
+t0=$(date +%s)
+group() { echo "== [+$(( $(date +%s) - t0 ))s] $* =="; }
+fails=0
+ok() { echo "  ok $*"; }
+bad() { echo "  FAIL $*" >&2; fails=$((fails + 1)); }
+
+OURS="unsloth/OurModel-GGUF:UD-Q4_K_XL"
+THEIRS="bob/ForeignModel-GGUF:UD-Q6_K_XL"
+OUR_KEY="0123456789abcdef0123456789abcdef"
+THEIR_KEY="ffffffffffffffffffffffffffffffff"
+
+cp "$repo/splash-ctl" "$box/bin/splash-ctl"
+
+# A free port, so the fixture never collides with a live engine on this box.
+PORT=$(python3 -c 'import socket
+s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1]); s.close()')
+printf '%s\n' "$OUR_KEY" >"$keys/$PORT"
+printf '%s\n' "$THEIR_KEY" >"$keys/99999"   # a stray file must never be read for this port
+pidfile="$logdir/serve-$PORT.pid"
+
+# The fake engine is the shared one (tests/fake_engine.py): /ready answers with
+# no key, /v1/models does not. That asymmetry IS the fixture — the bug is exactly
+# that these two questions have two different answers. Stubbing the probe would
+# stub the thing under test, so this runs a real server on a real port.
+FAKE_ENGINE="$here/fake_engine.py"
+
+# ------------------------------------------------- fake engine launcher (child)
+cat >"$box/bin/fake-splash" <<'EOF'
+#!/bin/sh
+# What `up` starts, in place of `splash`. Records the argv it was handed — the
+# model, the port, the API key — because the claim under test is "the engine I
+# started serves what I told it to, on the key I gave it".
+#   FAKE_CHILD_MODE=serve   bind the port, answer for the model it was given
+#   FAKE_CHILD_MODE=refuse  the port is taken: print the engine's refusal and
+#                           bind nothing (the live incident's second log line)
+#   FAKE_CHILD_LIFE=SECS     how long the child stays alive afterwards
+#   FAKE_CHILD_GATE_DELAY=S  sleep before touching the gate (so the wait loop
+#                            gets at least one iteration before the port turns
+#                            ready — otherwise `up` breaks out at once and the
+#                            child is still alive at the check)
+#   FAKE_CHILD_GATE=FILE    touch FILE first (flips a waiting fake engine ready)
+printf '%s\n' "$*" >>"$CHILD_LOG"
+# `splash serve --help` is a CAPABILITY PROBE (splash-ctl's engine_supports
+# greps its output), not a launch: print usage and exit. A fake that treats it
+# as a launch runs the whole child behaviour once per probed flag — measured:
+# the suite sat in `sleep 600` for ten minutes and looked like a hung engine.
+case " $* " in
+    *" --help "*|*" -h "*)
+        printf 'usage: fake-splash serve [--model M] [--port P] [--api-key K] %s\n' \
+            "${FAKE_ENGINE_FLAGS:- --host --allowed-host}"
+        exit 0 ;;
+esac
+model=""; port=""; key=""
+while [ $# -gt 0 ]; do
+    case "$1" in
+        --model)   model=$2; shift 2 ;;
+        --port)    port=$2;  shift 2 ;;
+        --api-key) key=$2;   shift 2 ;;
+        *) shift ;;
+    esac
+done
+printf 'resolved\tmodel=%s\tport=%s\tkey=%s\n' "$model" "$port" "$key" >>"$CHILD_LOG"
+[ -z "${FAKE_CHILD_GATE_DELAY:-}" ] || sleep "$FAKE_CHILD_GATE_DELAY"
+[ -z "${FAKE_CHILD_GATE:-}" ] || : >"$FAKE_CHILD_GATE"
+case "${FAKE_CHILD_MODE:-refuse}" in
+    serve) exec python3 "$FAKE_ENGINE" --port "$port" --key "$key" --model "$model" ;;
+    refuse) echo "error: Splash is already serving (PID 99999, model $model, port $port, host 0.0.0.0, phase ready); stop it with Ctrl+C first, or serve on another --port" >&2 ;;
+esac
+sleep "${FAKE_CHILD_LIFE:-600}"
+exit 1
+EOF
+chmod +x "$box/bin/fake-splash"
+
+note_pid() { printf '%s\n' "$1" >>"$scratch/all.pids"; }
+port_free() {
+    ! python3 -c "import socket; socket.create_connection(('127.0.0.1',$PORT),0.5).close()" 2>/dev/null
+}
+wait_port_open() {
+    i=0
+    until python3 -c "import socket; socket.create_connection(('127.0.0.1',$PORT),1).close()" 2>/dev/null; do
+        i=$((i + 1))
+        if [ $i -gt 60 ]; then
+            echo "fixture: nothing listening on :$PORT; fake engine said:" >&2
+            tail -5 "$scratch/engine.log" >&2
+            exit 1
+        fi
+        sleep 0.1
+    done
+}
+wait_port_closed() {
+    i=0
+    until port_free; do
+        i=$((i + 1)); [ $i -gt 60 ] && { echo "fixture: :$PORT never closed" >&2; exit 1; }
+        sleep 0.2
+    done
+}
+
+# hold <model> <key> [gate] [models] — put a fake engine on the port
+hold() {
+    rm -f "$scratch/held.pid"
+    python3 "$FAKE_ENGINE" --port "$PORT" --key "$2" --model "$1" \
+        ${3:+--gate "$3"} ${4:+--models "$4"} >>"$scratch/engine.log" 2>&1 &
+    echo $! >"$scratch/held.pid"; note_pid "$(cat "$scratch/held.pid")"
+    wait_port_open
+}
+kill_pid() {
+    [ -n "${1:-}" ] && kill -KILL "$1" 2>/dev/null
+}
+# release — the holder is gone and the port is free again
+release() {
+    kill_pid "$(cat "$scratch/held.pid" 2>/dev/null)"
+    rm -f "$scratch/held.pid"
+    wait_port_closed
+}
+held_alive() { kill -0 "$(cat "$scratch/held.pid" 2>/dev/null)" 2>/dev/null; }
+
+# run — `splash-ctl up $PORT` in an empty environment, fixture HOME. Knobs come
+# from the group's exported MODEL / FAKE_CHILD_* (exported, never inline: an
+# assignment-only command line persists in this shell).
+run() {
+    rm -f "$box/child.log" "$pidfile"
+    env -i PATH="$box/bin:/usr/bin:/bin:/usr/sbin:/sbin" HOME="$box/home" \
+        CHILD_LOG="$box/child.log" FAKE_ENGINE="$FAKE_ENGINE" \
+        SPLASH_CMD=fake-splash PORT="$PORT" MODEL_LIST="$box/models.list" \
+        ${MODEL:+MODEL="$MODEL"} \
+        ${FAKE_CHILD_MODE:+FAKE_CHILD_MODE="$FAKE_CHILD_MODE"} \
+        ${FAKE_CHILD_LIFE:+FAKE_CHILD_LIFE="$FAKE_CHILD_LIFE"} \
+        ${FAKE_CHILD_GATE_DELAY:+FAKE_CHILD_GATE_DELAY="$FAKE_CHILD_GATE_DELAY"} \
+        ${FAKE_CHILD_GATE:+FAKE_CHILD_GATE="$FAKE_CHILD_GATE"} \
+        sh "$box/bin/splash-ctl" up "$PORT" 2>&1
+}
+served_now() {   # what the port answers for, read with OUR key
+    python3 -c 'import json,sys,urllib.request
+r = urllib.request.Request("http://127.0.0.1:%s/v1/models" % sys.argv[1],
+                           headers={"Authorization": "Bearer " + sys.argv[2]})
+print((json.load(urllib.request.urlopen(r, timeout=3)).get("data") or [{}])[0].get("id", ""))' \
+        "$PORT" "$OUR_KEY" 2>/dev/null
+}
+log_text() { cat "$logdir/serve-$PORT.log" 2>/dev/null; }
+# the engine `up` started itself (only the serve-path groups leave one behind)
+stop_child() {
+    [ -f "$pidfile" ] && kill_pid "$(cat "$pidfile" 2>/dev/null)"
+    rm -f "$pidfile"
+    port_free || wait_port_closed
+}
+
+group "a launch that gets the model it asked for says so"
+export MODEL="$OURS" FAKE_CHILD_MODE=serve
+unset FAKE_CHILD_LIFE FAKE_CHILD_GATE FAKE_CHILD_GATE_DELAY
+out=$(run); rc=$?
+echo "$out" | tail -3 | sed 's/^/  | /'
+[ "$rc" -eq 0 ] && ok "exit 0" || bad "exit $rc: $out"
+case "$out" in *"server ready on :$PORT"*) ok "success line printed";; *) bad "no success line: $out";; esac
+case "$out" in *"$OURS"*) ok "the success line names the model it verified";; *) bad "success line does not name the model: $out";; esac
+[ "$(served_now)" = "$OURS" ] && ok "and the port really answers /v1/models for it" \
+                              || bad "port answers for '$(served_now)'"
+grep -q "key=$OUR_KEY" "$box/child.log" \
+    && ok "the child was handed the per-port key, so the read can authenticate" \
+    || bad "child argv: $(cat "$box/child.log")"
+stop_child
+
+group "an already-ready port held by ANOTHER id is not a success"
+# The SU4 fixture proper: the port answers /ready (no key needed) AND
+# /v1/models — for somebody else's weights. `up` must print no ready line, and
+# must not "fix" it by restarting: that engine is not this launch's to switch.
+export MODEL="$OURS"
+unset FAKE_CHILD_MODE FAKE_CHILD_LIFE FAKE_CHILD_GATE FAKE_CHILD_GATE_DELAY
+hold "$THEIRS" "$OUR_KEY"
+out=$(run); rc=$?
+echo "$out" | tail -3 | sed 's/^/  | /'
+[ "$rc" -ne 0 ] && ok "exit non-zero ($rc) — a port answering for another id is a refusal" \
+                || bad "exit 0: up claimed success for '$OURS' on a port serving '$THEIRS'"
+case "$out" in *"server ready on :$PORT"*) bad "printed a SUCCESS LINE for a foreign engine: $out";; *) ok "no success line";; esac
+case "$out" in *"$THEIRS"*) : ;; *) bad "does not name what is served: $out";; esac
+case "$out" in *"$OURS"*) : ;; *) bad "does not name what was asked: $out";; esac
+held_alive && ok "NO RESTART VERB: the foreign engine is still alive" \
+             || bad "up killed/restarted the engine that was holding the port"
+[ "$(served_now)" = "$THEIRS" ] && ok "and it still answers for the same model afterwards" \
+                                || bad "the foreign engine was swapped: now answers '$(served_now)'"
+case "$out" in *"starting fake-splash"*) bad "it started a second engine on a held port";; *) ok "no second engine was started";; esac
+release
+
+group "REFUSED is not UNANSWERED: a port that will not authenticate"
+# SU3's distinction, on the success test: the engine IS there and answering, and
+# our key is not its key — a server started by hand, or one launched before its
+# key file existed. Calling that "nothing answered" sends the caller to start
+# another engine onto a live port.
+export MODEL="$OURS"
+hold "$THEIRS" "$THEIR_KEY"
+out=$(run); rc=$?
+echo "$out" | tail -2 | sed 's/^/  | /'
+[ "$rc" -ne 0 ] && ok "exit non-zero ($rc)" || bad "exit 0 on a port that refuses our key: $out"
+case "$out" in *"server ready on :$PORT"*) bad "printed a success line it cannot verify";; *) ok "no success line";; esac
+case "$out" in *refus*) ok "says it was REFUSED (not 'nobody is there')";; *) bad "does not name the refusal: $out";; esac
+case "$out" in *"did not answer /v1/models"*) bad "called a refusal 'unanswered' — the SU3 conflation";; *) ok "does not conflate refusal with an empty port";; esac
+held_alive && ok "still no restart verb" || bad "up touched the foreign engine"
+release
+
+group "answering /ready with no model row behind it"
+# A synthetic state, here for one reason: the third verdict has to be reachable,
+# or "refused" and "no answer" collapse back into a single branch.
+export MODEL="$OURS"
+hold "" "$OUR_KEY" "" 500
+out=$(run); rc=$?
+echo "$out" | tail -2 | sed 's/^/  | /'
+[ "$rc" -ne 0 ] && ok "exit non-zero ($rc)" || bad "exit 0 with no model row: $out"
+case "$out" in *"did not answer /v1/models with a model id"*) ok "names the third verdict, in its own words";; *) bad "unexpected verdict: $out";; esac
+case "$out" in *refus*) bad "called a no-row answer a refusal";; *) ok "not reported as a refusal";; esac
+release
+
+group "the incident: the child dies behind an ANSWERING port"
+# The orphan is still loading (/ready 503) when `up` starts, so `up` launches a
+# child; the child finds the port taken, prints the engine's refusal, and dies;
+# the orphan becomes ready. /ready then answers — and the old `kill -0` lived
+# only on the not-ready branch, so a child that died behind an answering port
+# was invisible and `up` printed a ready line for weights it never served.
+export MODEL="$OURS" FAKE_CHILD_MODE=refuse FAKE_CHILD_GATE_DELAY=1 FAKE_CHILD_LIFE=0.5
+gate=$scratch/ready-gate; rm -f "$gate"
+export FAKE_CHILD_GATE="$gate"
+hold "$THEIRS" "$OUR_KEY" "$gate"
+out=$(run); rc=$?
+echo "$out" | tail -5 | sed 's/^/  | /'
+[ "$rc" -ne 0 ] && ok "exit non-zero ($rc)" || bad "exit 0 — the SU4 lie is still standing: $out"
+case "$out" in *"server ready on :$PORT"*) bad "printed the ready line for a port its dead child never served";; *) ok "no success line";; esac
+case "$out" in *"is gone"*) ok "says its own child is gone";; *) bad "never mentioned the dead child: $out";; esac
+case "$(log_text)" in *"already serving"*) ok "the child's refusal was in the log the whole time";; *) bad "no refusal in the log";; esac
+case "$out" in *"already serving"*) ok "and the failure prints it, instead of leaving it unread in the log";; *) bad "the refusal stayed in the log: $out";; esac
+held_alive && ok "the engine that was really serving is untouched" || bad "up killed the holder"
+case "$out" in *"waiting for ready"*) ok "the wait loop ran (the port was NOT ready when up started)";; *) bad "the loop never waited: $out";; esac
+release
+unset FAKE_CHILD_MODE FAKE_CHILD_LIFE FAKE_CHILD_GATE FAKE_CHILD_GATE_DELAY
+
+group "the child alive, the port answering for another id"
+export MODEL="$OURS" FAKE_CHILD_MODE=refuse FAKE_CHILD_LIFE=20 FAKE_CHILD_GATE_DELAY=1
+gate=$scratch/ready-gate2; rm -f "$gate"
+export FAKE_CHILD_GATE="$gate"
+hold "$THEIRS" "$OUR_KEY" "$gate"
+out=$(run); rc=$?
+echo "$out" | tail -3 | sed 's/^/  | /'
+[ "$rc" -ne 0 ] && ok "exit non-zero ($rc)" || bad "exit 0 with the port answering for '$THEIRS': $out"
+case "$out" in *"server ready on :$PORT"*) bad "printed the ready line while its child never bound the port";; *) ok "no success line";; esac
+case "$out" in *"$THEIRS"*) ok "names the id the port answers for";; *) bad "silent about the served id: $out";; esac
+case "$out" in *"is gone"*) bad "called a live child dead";; *) ok "the live child is not blamed";; esac
+release
+stop_child
+unset FAKE_CHILD_MODE FAKE_CHILD_LIFE FAKE_CHILD_GATE FAKE_CHILD_GATE_DELAY
+
+group "an ask with no variant is answered by the variant the engine picked"
+hold "$OURS" "$OUR_KEY"
+export MODEL="unsloth/OurModel-GGUF"
+out=$(run); rc=$?
+[ "$rc" -eq 0 ] && ok "no variant asked, engine named one: still a success (rc=$rc)" \
+                || bad "a variant-less ask failed: $out"
+release
+hold "unsloth/OurModel-GGUF:UD-Q6_K_XL" "$OUR_KEY"
+export MODEL="$OURS"
+out=$(run); rc=$?
+[ "$rc" -ne 0 ] && ok "a DIFFERENT variant is a different file: refused (rc=$rc)" \
+                 || bad "Q6_K_XL satisfied an ask for Q4_K_XL: $out"
+release
+
+group "nobody named a model: no ask, so nothing to refuse"
+# `up` with no MODEL resolves one from the runtime lock. That is an inference,
+# not a request, and a lock that disagrees with the engine (SU2's row) must not
+# turn a plain `up` on a healthy server into a failure. What gets printed is the
+# engine's answer, not the lock's.
+printf '{"pid": 4242, "model": "old/LockSaysThis:V1", "port": %s}\n' "$PORT" >"$runtime/serve-$PORT.lock"
+export MODEL=""
+hold "$THEIRS" "$OUR_KEY"
+out=$(run); rc=$?
+echo "$out" | tail -2 | sed 's/^/  | /'
+[ "$rc" -eq 0 ] && ok "exit 0 (rc=$rc)" || bad "a plain up failed on a stale lock: $out"
+case "$out" in *"$THEIRS"*) ok "reports the model the ENGINE answers for";; *) bad "did not report the engine's answer: $out";; esac
+case "$out" in *"old/LockSaysThis"*) bad "printed the lock's model as if it were resident";; *) ok "the stale lock did not become the report";; esac
+rm -f "$runtime/serve-$PORT.lock"
+release
+
+echo
+[ "$fails" -eq 0 ] && echo "ALL PASS" || { echo "FAILURES ($fails)"; exit 1; }
