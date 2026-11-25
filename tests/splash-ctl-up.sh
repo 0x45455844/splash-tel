@@ -76,7 +76,13 @@ cat >"$box/bin/fake-splash" <<'EOF'
 #                            ready — otherwise `up` breaks out at once and the
 #                            child is still alive at the check)
 #   FAKE_CHILD_GATE=FILE    touch FILE first (flips a waiting fake engine ready)
+#   FAKE_CHILD_PIDFILE=F      write the child's own pid there (a fake engine can
+#                             then block /ready until this child is GONE, which
+#                             turns "the port turned ready" and "the child died"
+#                             into ONE event instead of a race)
 printf '%s\n' "$*" >>"$CHILD_LOG"
+printf 'pid\t%s\n' "$$" >>"$CHILD_LOG"
+[ -z "${FAKE_CHILD_PIDFILE:-}" ] || printf '%s\n' "$$" >"$FAKE_CHILD_PIDFILE"
 # `splash serve --help` is a CAPABILITY PROBE (splash-ctl's engine_supports
 # greps its output), not a launch: print usage and exit. A fake that treats it
 # as a launch runs the whole child behaviour once per probed flag — measured:
@@ -100,7 +106,12 @@ printf 'resolved\tmodel=%s\tport=%s\tkey=%s\n' "$model" "$port" "$key" >>"$CHILD
 [ -z "${FAKE_CHILD_GATE_DELAY:-}" ] || sleep "$FAKE_CHILD_GATE_DELAY"
 [ -z "${FAKE_CHILD_GATE:-}" ] || : >"$FAKE_CHILD_GATE"
 case "${FAKE_CHILD_MODE:-refuse}" in
-    serve) exec python3 "$FAKE_ENGINE" --port "$port" --key "$key" --model "$model" ;;
+    serve)
+        # exec, so the pid `up` recorded IS the server: a wrapper that leaves the
+        # engine as its own child would keep the port open after `stop_child`.
+        set -- --port "$port" --key "$key" --model "$model"
+        [ -z "${FAKE_CHILD_LATE:-}" ] || set -- "$@" --models-late "$FAKE_CHILD_LATE"
+        exec python3 "$FAKE_ENGINE" "$@" ;;
     refuse) echo "error: Splash is already serving (PID 99999, model $model, port $port, host 0.0.0.0, phase ready); stop it with Ctrl+C first, or serve on another --port" >&2 ;;
 esac
 sleep "${FAKE_CHILD_LIFE:-600}"
@@ -132,11 +143,13 @@ wait_port_closed() {
     done
 }
 
-# hold <model> <key> [gate] [models] — put a fake engine on the port
+# hold <model> <key> [gate] [models] [ready-blocked-pidfile] — put a fake engine
+# on the port
 hold() {
     rm -f "$scratch/held.pid"
     python3 "$FAKE_ENGINE" --port "$PORT" --key "$2" --model "$1" \
-        ${3:+--gate "$3"} ${4:+--models "$4"} >>"$scratch/engine.log" 2>&1 &
+        ${3:+--gate "$3"} ${4:+--models "$4"} ${5:+--ready-blocked-pidfile "$5"} \
+        >>"$scratch/engine.log" 2>&1 &
     echo $! >"$scratch/held.pid"; note_pid "$(cat "$scratch/held.pid")"
     wait_port_open
 }
@@ -159,10 +172,13 @@ run() {
     env -i PATH="$box/bin:/usr/bin:/bin:/usr/sbin:/sbin" HOME="$box/home" \
         CHILD_LOG="$box/child.log" FAKE_ENGINE="$FAKE_ENGINE" \
         SPLASH_CMD=fake-splash PORT="$PORT" MODEL_LIST="$box/models.list" \
+        ${SPLASH_CMD_OVERRIDE:+SPLASH_CMD="$SPLASH_CMD_OVERRIDE"} \
+        ${FAKE_CHILD_LATE:+FAKE_CHILD_LATE="$FAKE_CHILD_LATE"} \
         ${MODEL:+MODEL="$MODEL"} \
         ${FAKE_CHILD_MODE:+FAKE_CHILD_MODE="$FAKE_CHILD_MODE"} \
         ${FAKE_CHILD_LIFE:+FAKE_CHILD_LIFE="$FAKE_CHILD_LIFE"} \
         ${FAKE_CHILD_GATE_DELAY:+FAKE_CHILD_GATE_DELAY="$FAKE_CHILD_GATE_DELAY"} \
+        ${FAKE_CHILD_PIDFILE:+FAKE_CHILD_PIDFILE="$FAKE_CHILD_PIDFILE"} \
         ${FAKE_CHILD_GATE:+FAKE_CHILD_GATE="$FAKE_CHILD_GATE"} \
         sh "$box/bin/splash-ctl" up "$PORT" 2>&1
 }
@@ -245,16 +261,35 @@ case "$out" in *"did not answer /v1/models with a model id"*) ok "names the thir
 case "$out" in *refus*) bad "called a no-row answer a refusal";; *) ok "not reported as a refusal";; esac
 release
 
+# And the body that PARSES but is shaped unexpectedly (`{"data": ["a string"]}`):
+# the same verdict, and it must not arrive wearing the refusal's clothes. A
+# mislabelled REFUSED tells the caller a live engine holds this port with the wrong
+# key — the one answer that sends it to go and stop somebody's server (R1-F3).
+hold "" "$OUR_KEY" "" badrow
+out=$(run); rc=$?
+echo "$out" | tail -1 | sed 's/^/  | /'
+[ "$rc" -ne 0 ] && ok "exit non-zero with an unusable row ($rc)" || bad "exit 0 with an unusable row: $out"
+case "$out" in *"did not answer /v1/models with a model id"*) ok "an unexpected row shape is UNANSWERED";; *) bad "unexpected verdict for a bad row: $out";; esac
+case "$out" in *refus*) bad "an unexpected row shape was reported as a REFUSAL (R1-F3)";; *) ok "...and not as a refusal";; esac
+release
+
 group "the incident: the child dies behind an ANSWERING port"
 # The orphan is still loading (/ready 503) when `up` starts, so `up` launches a
 # child; the child finds the port taken, prints the engine's refusal, and dies;
 # the orphan becomes ready. /ready then answers — and the old `kill -0` lived
 # only on the not-ready branch, so a child that died behind an answering port
 # was invisible and `up` printed a ready line for weights it never served.
-export MODEL="$OURS" FAKE_CHILD_MODE=refuse FAKE_CHILD_GATE_DELAY=1 FAKE_CHILD_LIFE=0.5
+#
+# NOT timed, and that is the point of the pidfile: the fake engine holds /ready at
+# 503 while the child's pid is alive, so the port can only turn ready once the
+# child is gone. The poll-timed version of this group had a 0.5 s margin and could
+# fail on correct code on a slow box (R1-F2).
+export MODEL="$OURS" FAKE_CHILD_MODE=refuse FAKE_CHILD_LIFE=0.3
+child_pidfile=$scratch/child.pid; rm -f "$child_pidfile"
+export FAKE_CHILD_PIDFILE="$child_pidfile"
 gate=$scratch/ready-gate; rm -f "$gate"
 export FAKE_CHILD_GATE="$gate"
-hold "$THEIRS" "$OUR_KEY" "$gate"
+hold "$THEIRS" "$OUR_KEY" "$gate" "" "$child_pidfile"
 out=$(run); rc=$?
 echo "$out" | tail -5 | sed 's/^/  | /'
 [ "$rc" -ne 0 ] && ok "exit non-zero ($rc)" || bad "exit 0 — the SU4 lie is still standing: $out"
@@ -265,7 +300,7 @@ case "$out" in *"already serving"*) ok "and the failure prints it, instead of le
 held_alive && ok "the engine that was really serving is untouched" || bad "up killed the holder"
 case "$out" in *"waiting for ready"*) ok "the wait loop ran (the port was NOT ready when up started)";; *) bad "the loop never waited: $out";; esac
 release
-unset FAKE_CHILD_MODE FAKE_CHILD_LIFE FAKE_CHILD_GATE FAKE_CHILD_GATE_DELAY
+unset FAKE_CHILD_MODE FAKE_CHILD_LIFE FAKE_CHILD_GATE FAKE_CHILD_GATE_DELAY FAKE_CHILD_PIDFILE
 
 group "the child alive, the port answering for another id"
 export MODEL="$OURS" FAKE_CHILD_MODE=refuse FAKE_CHILD_LIFE=20 FAKE_CHILD_GATE_DELAY=1
@@ -281,6 +316,39 @@ case "$out" in *"is gone"*) bad "called a live child dead";; *) ok "the live chi
 release
 stop_child
 unset FAKE_CHILD_MODE FAKE_CHILD_LIFE FAKE_CHILD_GATE FAKE_CHILD_GATE_DELAY
+
+group "a ready server is managed with no engine in PATH"
+# The engine binary is needed to START a server, and `up` on a ready port starts
+# nothing. Resolving it before the ready check refused a working box: server up on
+# the port, `splash` no longer resolvable, and `up` exited 1 on a port it had not
+# touched — the false-refusal shape, where the cost is a box that works and a
+# caller that cannot use it (R1-F4).
+export MODEL="$OURS"
+unset FAKE_CHILD_MODE FAKE_CHILD_LATE FAKE_CHILD_PIDFILE
+hold "$OURS" "$OUR_KEY"
+out=$(export SPLASH_CMD_OVERRIDE=no-such-engine-here; run); rc=$?
+echo "$out" | tail -2 | sed 's/^/  | /'
+[ "$rc" -eq 0 ] && ok "up on a ready port succeeds with no engine in PATH (rc=$rc)" \
+                || bad "refused a working box: $out"
+case "$out" in *"no engine in PATH"*) bad "the engine lookup ran before the ready check";; *) ok "and it never went looking for the engine";; esac
+case "$out" in *"server ready on :$PORT (serving $OURS"*) ok "...and it still prints the verified id";; *) bad "unexpected output: $out";; esac
+release
+
+group "an engine that answers /ready before it can name its model"
+# The grace window on the UNANSWERED verdict. This state has never been seen on
+# this box (measured on 1.7.2: /ready and /v1/models answer together), and the
+# fake manufactures it on purpose: a launch whose engine is two seconds from
+# naming its model must not be refused for those two seconds. REFUSED and a
+# mismatching id are facts and are NOT retried — this wait is only for silence.
+export MODEL="$OURS" FAKE_CHILD_MODE=serve FAKE_CHILD_LATE=3
+out=$(run); rc=$?
+echo "$out" | tail -2 | sed 's/^/  | /'
+[ "$rc" -eq 0 ] && ok "a lagging /v1/models does not cost the launch (rc=$rc)" \
+                || bad "refused a launch two seconds from healthy: $out"
+case "$out" in *"server ready on :$PORT"*) ok "and it ends with the verified success line";; *) bad "no success line: $out";; esac
+case "$out" in *"did not answer /v1/models"*) bad "gave up on the lag instead of waiting it out";; *) ok "no premature refusal";; esac
+stop_child
+unset FAKE_CHILD_MODE FAKE_CHILD_LATE
 
 group "an ask with no variant is answered by the variant the engine picked"
 hold "$OURS" "$OUR_KEY"

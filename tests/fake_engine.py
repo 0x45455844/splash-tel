@@ -17,12 +17,25 @@ Flags:
   --port P --key K --model M
   --gate FILE     /ready answers 200 only once FILE exists, 503 before it: the
                   "still loading" window (the real incident started there)
+  --ready-blocked-pidfile F
+                  /ready stays 503 while the pid in F is ALIVE. This is how a
+                  test makes "the port turned ready" and "the launcher's child is
+                  gone" one event instead of a race: no poll timing can put the
+                  child on the wrong side of the check.
+  --models-late SECS
+                  /v1/models answers 503 for the first SECS after the process
+                  starts, then normally: the lag between "the port answers
+                  /ready" and "the port can name its model", which the launcher
+                  has to survive instead of refusing a healthy launch
   --models WHAT   what /v1/models answers WITH the right key: "200" (a row),
-                  "empty" ({"data": []}), or an HTTP code such as 500
+                  "empty" ({"data": []}), "badrow" ({"data": ["a string"]} —
+                  a body that parses and is shaped unexpectedly, which must
+                  read as UNANSWERED and never as REFUSED), or an HTTP code
+                  such as 500
 
 Usage: python3 fake_engine.py --port 8199 --key K --model owner/repo:VARIANT
 """
-import argparse, json, os
+import argparse, json, os, time
 from http.server import BaseHTTPRequestHandler, HTTPServer
 
 ap = argparse.ArgumentParser()
@@ -30,8 +43,34 @@ ap.add_argument("--port", type=int, required=True)
 ap.add_argument("--key", default="")
 ap.add_argument("--model", default="")
 ap.add_argument("--gate", default="")
+ap.add_argument("--ready-blocked-pidfile", default="")
 ap.add_argument("--models", default="200")
+ap.add_argument("--models-late", type=float, default=0.0)
 a = ap.parse_args()
+STARTED = time.time()   # the clock --models-late measures against
+
+
+def pid_alive(path):
+    """Is the pid written in PATH still running? Missing/garbage file = not."""
+    try:
+        pid = int(open(path).read().strip())
+    except Exception:
+        return False
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    return True
+
+
+def ready_now():
+    if a.gate and not os.path.exists(a.gate):
+        return False
+    if a.ready_blocked_pidfile and pid_alive(a.ready_blocked_pidfile):
+        return False
+    return True
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -45,12 +84,15 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_GET(self):
         if self.path == "/ready":
-            if a.gate and not os.path.exists(a.gate):
-                self._send(503, b"loading")
-            else:
+            if ready_now():
                 self._send(200, b"ok")
+            else:
+                self._send(503, b"loading")
             return
         if self.path.startswith("/v1/models"):
+            if a.models_late and (time.time() - STARTED) < a.models_late:
+                self._send(503, {"error": "not serving a model yet"})
+                return
             if self.headers.get("Authorization") != "Bearer " + a.key:
                 self._send(401, {"error": "invalid api key"})
                 return
@@ -58,6 +100,8 @@ class Handler(BaseHTTPRequestHandler):
                 self._send(200, {"object": "list", "data": [{"id": a.model}]})
             elif a.models == "empty":
                 self._send(200, {"object": "list", "data": []})
+            elif a.models == "badrow":
+                self._send(200, {"object": "list", "data": ["not-a-model-row"]})
             else:
                 self._send(int(a.models), {"error": "engine says no"})
             return

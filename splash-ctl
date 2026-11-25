@@ -636,6 +636,12 @@ ready() { curl -sf -m 2 "$BASE_URL/ready" >/dev/null 2>&1; }
 #   0  id on stdout — the engine answered for a model
 #   1  REFUSED     — 401/403, or no key file to ask with
 #   2  UNANSWERED  — no connection, no model row, unparseable body
+#
+# Everything the RESPONSE does is inside the try, including pulling the id out of
+# the row: a body that parses but is shaped unexpectedly (`{"data": ["a string"]}`)
+# must land on UNANSWERED, not on REFUSED. The mislabel matters — a refusal tells
+# the caller a live engine holds this port with the wrong key, when the truth is it
+# said nothing this script could read.
 served_model() {
     key=$(api_key_show) || return 1
     python3 - "$BASE_URL" "$key" <<'PYEOF' 2>/dev/null
@@ -646,15 +652,34 @@ req = urllib.request.Request(base + "/v1/models",
 try:
     with urllib.request.urlopen(req, timeout=5) as resp:
         rows = json.load(resp).get("data") or []
+    sid = rows[0].get("id", "") if rows and isinstance(rows[0], dict) else ""
 except urllib.error.HTTPError as exc:
     sys.exit(1 if exc.code in (401, 403) else 2)
 except Exception:
     sys.exit(2)
-sid = (rows[0].get("id") or "") if rows else ""
-if not sid:
+if not sid or not isinstance(sid, str):
     sys.exit(2)
 sys.stdout.write(sid)
 PYEOF
+}
+
+# The three verdicts, separating the two that are FACTS from the one that can be a
+# race. $1 = 0 takes the first answer as it comes; 1 gives UNANSWERED a grace
+# before it is believed (the launch path: an engine that answers /ready a moment
+# before it answers /v1/models must not cost a launch that is two seconds from
+# healthy — measured on 1.7.2 both answer together, so this window has never been
+# seen on this box, and a false refusal is the expensive error). REFUSED and a
+# mismatching id are stable facts: they are never retried.
+served_ask() {
+    sa_grace=${1:-0}
+    i=0
+    while :; do
+        got=$(served_model); sa_rc=$?
+        [ "$sa_rc" -ne 2 ] && return "$sa_rc"
+        [ "$sa_grace" -eq 0 ] && return 2
+        i=$((i + 1)); [ $i -ge 8 ] && return 2   # 8 x 2s = 15 s, then believe it
+        sleep 2
+    done
 }
 
 # Did THIS launch get the engine it asked for? $1 = the model id it was told to
@@ -664,15 +689,16 @@ PYEOF
 #
 # Prints the verified id on stdout and returns 0; prints why not on stderr and
 # returns 1. Issues no restart: the one verb that would "fix" a port answering
-# for another id is the verb that kills whoever is serving on it.
+# for another id is the verb that kills whoever is serving on it. $3 = 1 gives the
+# UNANSWERED verdict a grace window (the launch path; see served_ask).
 verify_up() {
-    want=$1 child=$2
+    want=$1 child=$2 grace=${3:-0}
     if [ -n "$child" ] && ! child_alive "$child"; then
         echo "splash-ctl: the engine this launch started (pid $child) is gone; last log lines:" >&2
         [ -f "$LOG_FILE" ] && tail -15 "$LOG_FILE" >&2
         return 1
     fi
-    got=$(served_model); rc=$?
+    served_ask "$grace"; rc=$?
     if [ "$rc" -eq 1 ]; then
         echo "splash-ctl: :$PORT refuses our API key on /v1/models, so what it serves cannot be verified — not reporting ready, and not restarting it. Something holds this port that was not started with this key (a server started by hand, or one launched before its key file existed). 'splash-ctl status' names the pid; stop it by hand if it is yours." >&2
         return 1
@@ -784,7 +810,6 @@ tune_check() {
 }
 
 do_up() {
-    engine=$(resolve_engine start) || return 1
     # What the CALLER named, captured before resolve_model fills MODEL in from
     # the runtime lock: verification compares against what this launch was told
     # to serve, and an id this script inferred from a lock file is not an ask.
@@ -814,6 +839,12 @@ do_up() {
         return 1
     }
     tune_check || return 1
+    # The engine binary is needed to START a server, and nothing past this line
+    # starts one: an already-running server is managed purely via the port (its
+    # own comment says so). Resolving it above the ready check refused a working
+    # box — server up on :8100, `splash` no longer in PATH, `up` exits 1 on a port
+    # it never touched.
+    engine=$(resolve_engine start) || return 1
     resolve_local_model "$MODEL" || return 1
     model_dir=$LOCAL_DIR
     mmproj=$LOCAL_MMPROJ
@@ -899,7 +930,7 @@ do_up() {
     # `up` printed "server ready on :8100" for a model it never served. The
     # child was only ever checked on the not-ready branch, so a child that died
     # behind an answering port was invisible.
-    served=$(verify_up "$MODEL" "$server_pid") || exit 1
+    served=$(verify_up "$MODEL" "$server_pid" 1) || exit 1
     echo "server ready on :$PORT (serving $served, verified)"
     launch_webui
 }

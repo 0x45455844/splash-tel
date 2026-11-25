@@ -34,7 +34,7 @@ and prints the next step. Idempotent — re-run after a `git pull`.
 
 ```sh
 splash-up                # engine up + verified; prints the pi line, then exits
-splash-up CTX=128K       # same, at a 128K context limit
+CTX=128K splash-up       # same, at a 128K context limit (env prefix: CTX is env)
 splash-up --continue     # ANY argument also execs pi, with your args
 splash-ctl status        # is the server up? (default port 8100)
 splash-ctl stop          # graceful stop: SIGINT -> TERM -> KILL
