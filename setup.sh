@@ -92,7 +92,11 @@ else
 fi
 
 # --- 4. Next steps ----------------------------------------------------------------
-cat <<EOF
+# Quoted delimiter, on purpose: the banner text is full of backticks (`pi`,
+# `splash-up --continue`, `up`) and an UNQUOTED heredoc substitutes them — so
+# the banner used to RUN the next steps it was printing, engine included. The
+# body interpolates nothing. tests/setup-banner.sh keeps it quoted.
+cat <<'EOF'
 
 Done. What to do next (fresh terminal):
 
