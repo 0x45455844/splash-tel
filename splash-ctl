@@ -20,7 +20,19 @@
 #                               to stderr
 #   splash-ctl status  [PORT]   default; model, readiness, pid, uptime, log path
 #   splash-ctl stop    [PORT]   graceful stop: SIGINT (splash's Ctrl+C),
-#                               escalate to TERM, then KILL; frees the port
+#                               escalate to TERM, then KILL; frees the port.
+#                               SIGINT starts the engine's OWN clean stop: it
+#                               writes the restore points still queued for the
+#                               SSD (up to 6 s), frees the copies no point
+#                               needs (up to 2 s) and syncs, so the next start
+#                               takes the live prefixes back. The stop prints
+#                               what was waiting when SIGINT was sent, to read
+#                               against the next start's "took back N restore
+#                               points". SPLASH_STOP_GRACE (default 15) is the
+#                               seconds of SIGINT before TERM; keep it above
+#                               that drain budget — escalating mid-drain is
+#                               how a resume loses its prefix and pays one
+#                               full prefill.
 #   splash-ctl restart [PORT]   stop (if running), then up
 #   splash-ctl logs    [PORT]   tail the serve log (Ctrl+C detaches)
 #   splash-ctl key     [PORT]   print the server API key (generates it if
@@ -232,6 +244,9 @@ MAX_CACHE_DISK="${MAX_CACHE_DISK:-}"
 PLE_MEMORY="${PLE_MEMORY:-}"
 ACTIVATIONS="${ACTIVATIONS:-}"
 VERIFY_ROWS="${VERIFY_ROWS:-}"
+# Not an engine flag and not file-settable (tune.local is what the engine is
+# started WITH): how long this script waits before it stops being polite.
+STOP_GRACE="${SPLASH_STOP_GRACE:-15}"
 
 # Per-box tuning values, read AFTER the defaults above so a line of the file
 # wins over an exported var (see the tuning section of `splash-ctl help`). There
@@ -629,6 +644,38 @@ find_pid() {
 # say which weights are behind it: measured on 1.7.2, /ready answers 200 with no
 # key while /v1/models answers 401.
 ready() { curl -sf -m 2 "$BASE_URL/ready" >/dev/null 2>&1; }
+
+# The SSD work a clean stop still owes, printed for the human and never
+# deciding anything: `waiting` is the restore points queued for their copies,
+# the states a resume re-reads. /status is keyed (measured on 1.7.2: 200 with
+# the box key, 401 without), so this asks with the port's key and says
+# `unknown` when it cannot — a stop is not refused for want of a number, and
+# an engine without --persistent-cache can hold `waiting` non-zero forever
+# because that work is not one it owes. The verdict of a stop is not here: it
+# is the next start's log line, "The last process did not stop cleanly."
+write_behind_note() {
+    wb_key=$(api_key_show 2>/dev/null) || { echo "drain  unknown (no key for :$PORT)"; return 0; }
+    wb_out=$(python3 - "$BASE_URL" "$wb_key" <<'PYEOF' 2>/dev/null
+import json, sys, urllib.request
+base, key = sys.argv[1], sys.argv[2]
+try:
+    req = urllib.request.Request(base + "/status",
+                                 headers={"Authorization": "Bearer " + key})
+    with urllib.request.urlopen(req, timeout=3) as resp:
+        disk = json.load(resp).get("disk") or {}
+except Exception:
+    sys.exit(2)
+wb = disk.get("write_behind") or {}
+if not isinstance(wb.get("waiting"), int):
+    sys.exit(2)
+sys.stdout.write("drain  %d restore points waiting, %s durable so far; persistent cache %s\n"
+                 % (wb["waiting"], wb.get("durable", "?"),
+                    "on" if disk.get("persistent") else "off"))
+PYEOF
+) || wb_out=""
+    [ -n "$wb_out" ] || wb_out="drain  unknown (/status did not answer)"
+    echo "$wb_out"
+}
 
 # What this port ANSWERS FOR, authenticated. Three answers, and the last two are
 # different events (roadmap SU3): a refusal means something IS there and our key
@@ -1057,20 +1104,48 @@ do_stop() {
         rm -f "$PID_FILE"
         return 0
     }
+    case "$STOP_GRACE" in
+        ''|*[!0-9]*)
+            echo "splash-ctl: SPLASH_STOP_GRACE must be a whole number of seconds (got '$STOP_GRACE'); the default 15 covers the engine's own drain (6 s of points + 2 s of copies + sync)" >&2
+            exit 1 ;;
+    esac
     children=$(pgrep -P "$pid" 2>/dev/null | tr '\n' ' ')
     echo "stopping pid $pid${children:+ (engine: $children)}"
+    write_behind_note
+    stop_t0=$(date +%s)
     kill -INT "$pid" 2>/dev/null || true
+    escalated=""
     i=0
-    while [ $i -lt 60 ] && kill -0 "$pid" 2>/dev/null; do
-        # splash serve stops on Ctrl+C (SIGINT); escalate if it stalls.
-        [ $i -eq 10 ] && { echo "  still up after SIGINT -> SIGTERM"; kill -TERM "$pid" 2>/dev/null || true; }
-        [ $i -eq 30 ] && { echo "  still up after SIGTERM -> SIGKILL"; kill -KILL "$pid" 2>/dev/null || true; }
+    # SIGINT is not "shut up", it is "finish your clean stop", and that stop
+    # has a documented budget: 6 s of waiting restore points + 2 s of copies +
+    # the sync. The old 10 s window left the sync no room, and a TERM landing
+    # inside the drain drops the points that cover the live prefix — which the
+    # next process cannot take back, so the first resume on that prefix pays a
+    # full prefill (measured once: 76,917 tokens, TTFT 42.0 s, against 0.6 s
+    # for the same session's next resume). TERM therefore waits for GRACE.
+    while [ $i -lt $((STOP_GRACE + 45)) ] && kill -0 "$pid" 2>/dev/null; do
+        [ $i -eq "$STOP_GRACE" ] && {
+            escalated="SIGTERM after ${STOP_GRACE}s of SIGINT"
+            echo "  still up after ${STOP_GRACE}s of SIGINT -> SIGTERM (the write-behind drain may be cut short)"
+            kill -TERM "$pid" 2>/dev/null || true
+        }
+        [ $i -eq $((STOP_GRACE + 20)) ] && {
+            escalated="SIGKILL after SIGTERM"
+            echo "  still up after SIGTERM -> SIGKILL"
+            kill -KILL "$pid" 2>/dev/null || true
+        }
         sleep 1
         i=$((i + 1))
     done
     if kill -0 "$pid" 2>/dev/null; then
         echo "splash-ctl: pid $pid survived SIGKILL; giving up" >&2
         exit 1
+    fi
+    stop_secs=$(( $(date +%s) - stop_t0 ))
+    if [ -n "$escalated" ]; then
+        echo "stopped in ${stop_secs}s — escalated ($escalated); if the drain did not finish, the next start's log says 'The last process did not stop cleanly.'"
+    else
+        echo "stopped in ${stop_secs}s — SIGINT ran to its own clean stop"
     fi
     # The server is supposed to reap its engine child; make sure the port
     # really is free, and sweep anything it left behind.

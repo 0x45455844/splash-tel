@@ -1,5 +1,5 @@
 <!-- budget: ≤ 400 lines / 13 KB — read whole by whoever adopts or debugs a box: it is the
-     whole outward interface of the scripts beside it. At 207 / 12.7 KB → ok, thin (300 B of
+     whole outward interface of the scripts beside it. At 207 / 12.8 KB → ok, thin (250 B of
      headroom): the next ruling here is an eviction, not an addition. Check: ~/.pi/scripts/doc-budget -->
 
 # splash-tel
@@ -37,7 +37,7 @@ splash-up                # engine up + verified; prints the pi line, then exits
 CTX=128K splash-up       # same, at a 128K context limit (env prefix: CTX is env)
 splash-up --continue     # ANY argument also execs pi, with your args
 splash-ctl status        # is the server up? (default port 8100)
-splash-ctl stop          # graceful stop: SIGINT -> TERM -> KILL
+splash-ctl stop          # graceful: SIGINT (engine drains its SSD cache) -> TERM -> KILL
 splash-ctl restart       # stop + up
 splash-ctl logs          # tail the serve log
 splash-ctl key           # print the per-port API key
