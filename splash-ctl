@@ -1104,9 +1104,14 @@ do_stop() {
         rm -f "$PID_FILE"
         return 0
     }
+    # A whole number, and no leading zero: /bin/sh reads `018` as octal and dies
+    # mid-arithmetic with "value too great for base", which would abort the stop
+    # AFTER SIGINT — no leftover-child sweep, no port check, no PID_FILE removal.
+    # `[ $i -eq "$STOP_GRACE" ]` reads 015 as decimal while `$(( ))` reads it as
+    # octal 13, so a padded value also moves the KILL bound off the TERM bound.
     case "$STOP_GRACE" in
-        ''|*[!0-9]*)
-            echo "splash-ctl: SPLASH_STOP_GRACE must be a whole number of seconds (got '$STOP_GRACE'); the default 15 covers the engine's own drain (6 s of points + 2 s of copies + sync)" >&2
+        ''|0[0-9]*|*[!0-9]*)
+            echo "splash-ctl: SPLASH_STOP_GRACE must be a whole number of seconds with no leading zero (got '$STOP_GRACE' — a padded one is octal arithmetic); the default 15 covers the engine's own drain (6 s of points + 2 s of copies + sync)" >&2
             exit 1 ;;
     esac
     children=$(pgrep -P "$pid" 2>/dev/null | tr '\n' ' ')
