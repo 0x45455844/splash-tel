@@ -16,6 +16,12 @@
 # the thing under test. Nothing here touches a real engine, the real key store,
 # or ~/Library/Logs/splash: HOME points into the fixture and SPLASH_CMD at a
 # fake launcher.
+#
+# The last group gates roadmap id WB2 and is about `stop`, not `up`: it needs a
+# LIVE pid to point a bad SPLASH_STOP_GRACE at, and the holder this file already
+# builds is exactly that. It is here rather than in a file of its own because the
+# fixture is the expensive part, and one engine-shaped server that drifts between
+# two files is how a fixture starts passing for the wrong reason.
 
 set -u
 
@@ -154,11 +160,14 @@ wait_port_closed() {
 }
 
 # hold <model> <key> [gate] [models] [ready-blocked-pidfile] — put a fake engine
-# on the port
+# on the port. SIGNAL_LOG (when exported) makes it RECORD the stop signals it
+# gets — see fake_engine.py --signal-log, and the WB2 group for why a backgrounded
+# child needs that flag to see SIGINT at all.
 hold() {
     rm -f "$scratch/held.pid"
     python3 "$FAKE_ENGINE" --port "$PORT" --key "$2" --model "$1" \
         ${3:+--gate "$3"} ${4:+--models "$4"} ${5:+--ready-blocked-pidfile "$5"} \
+        ${SIGNAL_LOG:+--signal-log "$SIGNAL_LOG"} \
         >>"$scratch/engine.log" 2>&1 &
     echo $! >"$scratch/held.pid"; note_pid "$(cat "$scratch/held.pid")"
     wait_port_open
@@ -192,6 +201,23 @@ run() {
         ${FAKE_CHILD_GATE:+FAKE_CHILD_GATE="$FAKE_CHILD_GATE"} \
         sh "$box/bin/splash-ctl" up "$PORT" 2>&1
 }
+# run_stop <grace> — `splash-ctl stop $PORT` in the same fixture environment as
+# run(). `-` for the grace means LEAVE IT UNSET (the default 15); passing an empty
+# one would not test the same thing, because `STOP_GRACE="${SPLASH_STOP_GRACE:-15}"`
+# turns an empty value into 15 before the guard ever sees it.
+run_stop() {
+    grace=$1
+    if [ "$grace" = "-" ]; then
+        env -i PATH="$box/bin:/usr/bin:/bin:/usr/sbin:/sbin" HOME="$box/home" \
+            PORT="$PORT" MODEL_LIST="$box/models.list" \
+            sh "$box/bin/splash-ctl" stop "$PORT" 2>&1
+    else
+        env -i PATH="$box/bin:/usr/bin:/bin:/usr/sbin:/sbin" HOME="$box/home" \
+            PORT="$PORT" MODEL_LIST="$box/models.list" SPLASH_STOP_GRACE="$grace" \
+            sh "$box/bin/splash-ctl" stop "$PORT" 2>&1
+    fi
+}
+
 served_now() {   # what the port answers for, read with OUR key
     python3 -c 'import json,sys,urllib.request
 r = urllib.request.Request("http://127.0.0.1:%s/v1/models" % sys.argv[1],
@@ -409,6 +435,135 @@ case "$out" in *"$THEIRS"*) ok "reports the model the ENGINE answers for";; *) b
 case "$out" in *"old/LockSaysThis"*) bad "printed the lock's model as if it were resident";; *) ok "the stale lock did not become the report";; esac
 rm -f "$runtime/serve-$PORT.lock"
 release
+
+group "a padded SPLASH_STOP_GRACE is refused BEFORE any signal lands"
+# WB2. STOP_GRACE feeds two expressions that do not read a number the same way:
+# `$(( STOP_GRACE + 45 ))` reads `015` as OCTAL 13 while `[ $i -eq "$STOP_GRACE" ]`
+# reads it as DECIMAL 15 (both verified on this box, /bin/sh), so a padded value
+# puts SIGKILL two seconds off the SIGTERM bound; and `018` is not a number in
+# either base, so the arithmetic dies with "value too great for base" mid-loop —
+# AFTER `kill -INT` already landed, skipping the leftover-child sweep, the port
+# check, and the PID_FILE removal. The `case` guard in do_stop is the only thing
+# between a padded env value and that, and nothing in tests/ pinned it: editing
+# the pattern back to the usual `''|*[!0-9]*` failed the whole suite green.
+#
+# The proof that no signal landed is the holder's own signal log, not a log line:
+# fake_engine.py --signal-log installs real SIGINT/SIGTERM handlers that record
+# the number and exit. The flag is not decoration — a child backgrounded by a
+# non-interactive shell inherits SIGINT as SIG_IGN and CPython leaves an inherited
+# ignore in place, so the plain fixture sat out the entire 15 s window and died
+# only on SIGTERM (measured, first run of this group): "still alive" proved
+# nothing about SIGINT until the handler was installed.
+siglog=$scratch/signals.log
+export SIGNAL_LOG="$siglog"
+for bad_grace in 018 015 007 00; do
+    rm -f "$siglog"
+    hold "$OURS" "$OUR_KEY"
+    printf '%s\n' "$(cat "$scratch/held.pid")" >"$pidfile"
+    out=$(run_stop "$bad_grace"); rc=$?
+    echo "$out" | head -2 | sed 's/^/  | /'
+    [ "$rc" -eq 1 ] && ok "grace '$bad_grace': exit 1 (refused, not run)" \
+                    || bad "grace '$bad_grace' exited $rc — expected 1: $out"
+    case "$out" in *"leading zero"*) ok "names the leading zero";; *) bad "does not name the leading zero: $out";; esac
+    case "$out" in *octal*) ok "says WHY a padded one is dangerous (octal arithmetic)";; *) bad "no octal explanation: $out";; esac
+    case "$out" in *"got '$bad_grace'"*) ok "quotes the offending value back";; *) bad "does not quote the value: $out";; esac
+    [ -s "$siglog" ] && bad "grace '$bad_grace' SIGNALED the engine ($(cat "$siglog" | tr '\n' ' ')) — the guard ran too late" \
+                     || ok "NO SIGNAL LANDED: the engine recorded nothing"
+    held_alive && ok "...and is still alive" || bad "the engine died on a refused stop"
+    port_free && bad "the port closed — a refused grace still stopped the engine" \
+              || ok "...and still holds the port"
+    [ -f "$pidfile" ] && ok "the pid file was left alone" || bad "a REFUSED stop removed the pid file (it ran past the guard)"
+    case "$out" in *"stopping pid"*) bad "announced the stop before refusing the value: $out";; *) ok "no stop was announced";; esac
+    # The drain note is the line AFTER the guard (it asks the engine what it
+    # still owes); seeing it here means the guard moved below the first act.
+    # Two spaces, which is what the note is printed with — the refusal text
+    # itself contains the word "drain" and would match a sloppier pattern.
+    case "$out" in *"drain  "*) bad "ran the write-behind report before the guard: $out";; *) ok "...nor the drain note";; esac
+    release
+done
+
+group "not-a-number is refused on the same arm, just for a different reason"
+# `5s` is the `*[!0-9]*` arm: it never reaches arithmetic at all, so it cannot
+# corrupt a bound — but it must not be believed either, or `sleep 1` loops
+# against a comparison that is always false.
+rm -f "$siglog"
+hold "$OURS" "$OUR_KEY"
+printf '%s\n' "$(cat "$scratch/held.pid")" >"$pidfile"
+out=$(run_stop "5s"); rc=$?
+echo "$out" | head -1 | sed 's/^/  | /'
+[ "$rc" -eq 1 ] && ok "grace '5s': exit 1" || bad "grace '5s' exited $rc: $out"
+[ -s "$siglog" ] && bad "a non-numeric grace signalled the engine ($(cat "$siglog" | tr '\n' ' '))" \
+                 || ok "engine untouched"
+release
+
+group "a plain number still stops the engine"
+# The positive control, without which the two groups above prove nothing: a guard
+# that refuses EVERY value passes them both, and a `stop` that cannot stop is the
+# one failure mode this script's own tuning-file comment calls unacceptable.
+rm -f "$siglog"
+hold "$OURS" "$OUR_KEY"
+held=$(cat "$scratch/held.pid")
+printf '%s\n' "$held" >"$pidfile"
+out=$(run_stop 2); rc=$?
+echo "$out" | tail -3 | sed 's/^/  | /'
+[ "$rc" -eq 0 ] && ok "grace 2: exit 0 (rc=$rc)" || bad "a valid grace was refused: $out"
+case "$out" in *"stopping pid $held"*) ok "it stopped the pid that holds the port";; *) bad "did not name the live pid: $out";; esac
+case "$out" in *"stopped in"*) ok "prints the stop duration (WB1 reads it)";; *) bad "no duration line: $out";; esac
+case "$out" in *"drain  "*) ok "and the write-behind note, which the next start's log is read against";; *) bad "no drain note: $out";; esac
+grep -q "^sig 2 " "$siglog" 2>/dev/null \
+    && ok "the engine recorded SIGINT — a valid grace reaches the first signal" \
+    || bad "no SIGINT recorded (signals.log: '$(cat "$siglog" 2>/dev/null | tr '\n' ' ')')"
+held_alive && bad "the engine survived a valid stop" || ok "the engine is gone"
+port_free || bad "port still occupied after a clean stop"
+[ -f "$pidfile" ] && bad "pid file left behind" || ok "pid file removed"
+
+# WB1's other half, pinned as a shape: TERM waits for GRACE, so a stop whose
+# SIGINT ran to the engine's own clean stop must report NO escalation.
+sig=$(cat "$siglog" 2>/dev/null | tr '\n' ' ')
+case "$out" in *"escalated"*) bad "a stop that finished in the window reported escalation ($sig): $out";; *) ok "no escalation reported for an in-window stop";; esac
+grep -q "^sig 15 " "$siglog" 2>/dev/null && bad "SIGTERM landed too: $sig" || ok "...and SIGTERM never fired"
+
+# The fixture's own claim, stated where it is used: without --signal-log the
+# holder ignores SIGINT, so a group that asserts "no signal landed" without it
+# would pass on code that signalled it. Held, signalled by hand, and the log
+# shows the number.
+rm -f "$siglog"; export SIGNAL_LOG="$siglog"
+hold "$OURS" "$OUR_KEY"
+kill -INT "$(cat "$scratch/held.pid")" 2>/dev/null
+k=0
+while [ ! -s "$siglog" ] && [ $k -lt 30 ]; do sleep 0.1; k=$((k + 1)); done
+grep -q "^sig 2 " "$siglog" 2>/dev/null \
+    && ok "the fixture sees SIGINT (so 'nothing recorded' above means nothing landed)" \
+    || bad "the fixture did not record a hand-sent SIGINT ('$siglog': '$(cat "$siglog" 2>/dev/null)')"
+release
+
+group "nothing to stop: a garbage grace changes nothing"
+# The guard sits AFTER find_pid on purpose. `stop` on an idle port signals nobody,
+# and refusing it would turn a typo'd env var into a box that cannot be stopped —
+# the same reason a half-bad tune.local still lets `stop` and `status` work.
+rm -f "$pidfile" "$siglog"
+out=$(run_stop "018"); rc=$?
+echo "$out" | head -1 | sed 's/^/  | /'
+[ "$rc" -eq 0 ] && ok "exit 0 on an idle port with a padded grace (rc=$rc)" \
+                || bad "refused to stop a port that was never running: $out"
+case "$out" in *"nothing to stop"*) ok "says there was nothing to stop";; *) bad "unexpected verdict: $out";; esac
+
+group "the default grace is in effect when nothing is exported"
+# The `-` arm of run_stop: no SPLASH_STOP_GRACE in the environment at all. Pinned
+# because the guard reads the RESOLVED variable — a guard moved above the
+# `STOP_GRACE="${SPLASH_STOP_GRACE:-15}"` line, or above tune.local, would police
+# an empty string instead of the value the box actually runs on.
+rm -f "$siglog"
+hold "$OURS" "$OUR_KEY"
+printf '%s\n' "$(cat "$scratch/held.pid")" >"$pidfile"
+out=$(run_stop "-"); rc=$?
+echo "$out" | tail -2 | sed 's/^/  | /'
+[ "$rc" -eq 0 ] && ok "unset grace: exit 0 (rc=$rc)" || bad "the default grace was refused: $out"
+grep -q "^sig 2 " "$siglog" 2>/dev/null && ok "SIGINT landed on the default window" \
+                                        || bad "the default grace sent no SIGINT: '$(cat "$siglog" 2>/dev/null | tr '\n' ' ')'"
+held_alive && bad "the engine survived the default stop" || ok "engine stopped on the default 15 s window"
+port_free || bad "port still occupied"
+unset SIGNAL_LOG
 
 echo
 [ "$fails" -eq 0 ] && echo "ALL PASS" || { echo "FAILURES ($fails)"; exit 1; }

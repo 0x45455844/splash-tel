@@ -32,10 +32,19 @@ Flags:
                   a body that parses and is shaped unexpectedly, which must
                   read as UNANSWERED and never as REFUSED), or an HTTP code
                   such as 500
+  --signal-log F  install REAL handlers for SIGINT/SIGTERM that append
+                  "sig <num> <hh:mm:ss>" to F and exit: the proof that a stop
+                  signal landed, or that none did. Needed because a child
+                  backgrounded by a NON-INTERACTIVE shell inherits SIGINT as
+                  SIG_IGN, and CPython leaves an inherited ignore in place — so
+                  the default fixture cannot see SIGINT at all (measured: it sat
+                  out the whole 15 s window and died only on SIGTERM). Handlers
+                  are installed only when this flag is given, so a test that
+                  does not ask for them gets the old process.
 
 Usage: python3 fake_engine.py --port 8199 --key K --model owner/repo:VARIANT
 """
-import argparse, json, os, time
+import argparse, json, os, signal, time
 from http.server import BaseHTTPRequestHandler, HTTPServer
 
 ap = argparse.ArgumentParser()
@@ -46,8 +55,18 @@ ap.add_argument("--gate", default="")
 ap.add_argument("--ready-blocked-pidfile", default="")
 ap.add_argument("--models", default="200")
 ap.add_argument("--models-late", type=float, default=0.0)
+ap.add_argument("--signal-log", default="")
 a = ap.parse_args()
 STARTED = time.time()   # the clock --models-late measures against
+
+if a.signal_log:
+    def _signed(num, _frame):
+        with open(a.signal_log, "a") as fh:
+            fh.write("sig %d %s\n" % (num, time.strftime("%H:%M:%S")))
+        os._exit(0)   # the way an engine leaves after its clean stop: gone
+
+    for _num in (signal.SIGINT, signal.SIGTERM):
+        signal.signal(_num, _signed)
 
 
 def pid_alive(path):
