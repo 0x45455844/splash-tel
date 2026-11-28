@@ -1,5 +1,6 @@
 #!/bin/sh
-# tests/tuning-args.sh — gate for the SSD-cache / PLE / precision tuning knobs.
+# tests/tuning-args.sh — gate for the SSD-cache / PLE / precision / thinking-close
+# tuning knobs.
 #
 # What it protects: the two ways these knobs fail SILENTLY, which is the whole
 # reason they are worth a test. (a) A knob set but never passed: the engine
@@ -244,6 +245,15 @@ if [ -f "$t/argv" ] && grep -qxF '$(touch '"$t"'/pwned)' "$t/argv"; then
 else
     bad "argv: $a"
 fi
+
+# THINKING_END_TEXT is the suite's only FREE-TEXT knob, and a thinking close is
+# often more than one word. It has to be tested through the FILE: mkargs passes
+# its assignments to env unquoted, so an env-set multi-word value would split
+# before env ever saw it and the assertion would be testing the fixture.
+tune_file "THINKING_END_TEXT=stop thinking"
+a=$(mkargs fake-modern "")
+pair "$a" --thinking-end-text "stop thinking" && ok "a multi-word value reaches the engine whole" || bad "a free-text value was word-split: $a"
+no_tune_file
 
 echo "== a file that does not parse is a refusal to start, never a half-read config =="
 tune_file "PLE_MEMORY 4G"
