@@ -247,9 +247,12 @@ else
 fi
 
 # THINKING_END_TEXT is the suite's only FREE-TEXT knob, and a thinking close is
-# often more than one word. It has to be tested through the FILE: mkargs passes
-# its assignments to env unquoted, so an env-set multi-word value would split
-# before env ever saw it and the assertion would be testing the fixture.
+# often more than one word. It has to be tested through the FILE: mkargs expands
+# its assignments into `env` unquoted, so a multi-word value there hands `env` the
+# bare second word as the COMMAND (`env: thinking: No such file or directory`,
+# rc=127) and no engine starts at all — an env-path assertion could not measure
+# the parser even if it wanted to.
+echo "== a free-text value keeps its spaces through the file =="
 tune_file "THINKING_END_TEXT=stop thinking"
 a=$(mkargs fake-modern "")
 pair "$a" --thinking-end-text "stop thinking" && ok "a multi-word value reaches the engine whole" || bad "a free-text value was word-split: $a"
