@@ -91,6 +91,7 @@ mkargs() {
     ( cd "$t" && export HOME="$t/home" PATH="$t/bin:$PATH"
       env SPLASH_CMD="$1" MODEL=owner/model \
           PERSISTENT_CACHE= MAX_CACHE_DISK= PLE_MEMORY= ACTIVATIONS= VERIFY_ROWS= \
+          THINKING_END_TEXT= \
           $2 sh "$ctl_run" up "$PORT" >"$t/out" 2>"$t/err"
       echo "$?" >"$t/rc" )
     [ -f "$t/argv" ] && tr '\n' '|' <"$t/argv"
@@ -136,7 +137,7 @@ pair() { case "|$1|" in *"|$2|$3|"*) return 0 ;; esac; return 1; }
 
 echo "== unset knobs pass nothing (the engine default stands) =="
 a=$(mkargs fake-modern "")
-for f in --persistent-cache --max-cache-disk --ple-memory --activations --verify-rows; do
+for f in --persistent-cache --max-cache-disk --ple-memory --activations --verify-rows --thinking-end-text; do
     has "$a" "$f" && bad "unset knob leaked $f into argv: $a" || ok "unset: no $f"
 done
 has "$a" "--model" && has "$a" "owner/model" || bad "baseline argv lost --model: $a"
@@ -154,6 +155,8 @@ a=$(mkargs fake-modern "ACTIVATIONS=bf16")
 pair "$a" --activations bf16 && ok "ACTIVATIONS reaches the engine whole" || bad "argv: $a"
 a=$(mkargs fake-modern "VERIFY_ROWS=all")
 pair "$a" --verify-rows all && ok "VERIFY_ROWS reaches the engine whole" || bad "argv: $a"
+a=$(mkargs fake-modern "THINKING_END_TEXT=stop")
+pair "$a" --thinking-end-text stop && ok "THINKING_END_TEXT reaches the engine whole" || bad "argv: $a"
 
 echo "== a boolean typo is an error, not a silent off =="
 a=$(mkargs fake-modern "PERSISTENT_CACHE=yes")
@@ -185,6 +188,8 @@ a=$(mkargs fake-bare "PLE_MEMORY=4G")
 pair "$a" --ple-memory 4G && ok "engine without the flag in --help still gets the value" || bad "trimmed a set value: $a"
 a=$(mkargs fake-bare "PERSISTENT_CACHE=1")
 has "$a" "--persistent-cache" && ok "...and so does the boolean" || bad "trimmed a set flag: $a"
+a=$(mkargs fake-bare "THINKING_END_TEXT=stop")
+pair "$a" --thinking-end-text stop && ok "...and THINKING_END_TEXT is not trimmed for an old engine" || bad "trimmed a set value: $a"
 
 echo "== tune.local: this box's value file, and what it may not do =="
 no_tune_file
@@ -406,7 +411,7 @@ kill "$ready_pid" 2>/dev/null; wait "$ready_pid" 2>/dev/null; ready_pid=''; rm -
 echo "== syntax and help =="
 sh -n "$ctl" && ok "sh -n splash-ctl" || bad "splash-ctl syntax"
 ( export HOME="$t/home"; sh "$ctl_run" help 2>/dev/null ) >"$t/help"
-for v in PERSISTENT_CACHE MAX_CACHE_DISK PLE_MEMORY ACTIVATIONS VERIFY_ROWS; do
+for v in PERSISTENT_CACHE MAX_CACHE_DISK PLE_MEMORY ACTIVATIONS VERIFY_ROWS THINKING_END_TEXT; do
     grep -q "$v" "$t/help" && ok "help lists $v" || bad "help does not list $v"
 done
 grep -q "tune.local" "$t/help" && ok "help names the per-box value file" || bad "help: no tune.local section"

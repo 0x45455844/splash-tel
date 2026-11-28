@@ -115,6 +115,11 @@
 #   IDLE_RELEASE     e.g. 30m
 #   KV_FORMAT        e.g. int8|bf16
 #   REASONING_EFFORT none|minimal|low|medium|high|xhigh|max
+#   THINKING_END_TEXT  literal text the engine writes to close a thinking span
+#                    that ran out of its budget (splash serve
+#                    --thinking-end-text; at most 64 tokens). Unset = the close
+#                    the chat template writes after a reasoning. An engine with
+#                    no such flag fails at startup, never silently trimmed.
 #   PERSISTENT_CACHE default 0; 1 keeps the SSD cache across restarts of the
 #                    SAME model (splash serve --persistent-cache) — its
 #                    namespace digests the weights manifest, the KV and state
@@ -206,6 +211,7 @@ LOG_DIR="$HOME/Library/Logs/splash"
 # not lose to a line in a file.
 TUNE_NAMES='SPLASH_CMD DISABLE_ANE PREFILL_BOUND_MS DECODE_SHARE
             MAX_MEMORY MAX_CONTEXT PREFILL_MODE IDLE_RELEASE KV_FORMAT REASONING_EFFORT
+            THINKING_END_TEXT
             PERSISTENT_CACHE MAX_CACHE_DISK PLE_MEMORY ACTIVATIONS VERIFY_ROWS'
 
 # What `tuning` prints and `up` echoes: the file-settable knobs plus the two the
@@ -239,6 +245,7 @@ PREFILL_MODE="${PREFILL_MODE:-}"
 IDLE_RELEASE="${IDLE_RELEASE:-}"
 KV_FORMAT="${KV_FORMAT:-}"
 REASONING_EFFORT="${REASONING_EFFORT:-}"
+THINKING_END_TEXT="${THINKING_END_TEXT:-}"
 PERSISTENT_CACHE="${PERSISTENT_CACHE:-0}"
 MAX_CACHE_DISK="${MAX_CACHE_DISK:-}"
 PLE_MEMORY="${PLE_MEMORY:-}"
@@ -955,6 +962,10 @@ do_up() {
     [ -n "$IDLE_RELEASE" ]     && set -- "$@" --idle-release "$IDLE_RELEASE"
     [ -n "$KV_FORMAT" ]        && set -- "$@" --kv-format "$KV_FORMAT"
     [ -n "$REASONING_EFFORT" ] && set -- "$@" --default-reasoning-effort "$REASONING_EFFORT"
+    # No engine_supports guard here either, same reason as the five below: an
+    # engine without --thinking-end-text fails loudly at startup instead of
+    # silently running a close nobody chose.
+    [ -n "$THINKING_END_TEXT" ] && set -- "$@" --thinking-end-text "$THINKING_END_TEXT"
     # No engine_supports guard on these five, on purpose: the value is per-box
     # (tune.local), so a box whose engine has no such flag simply does not set
     # it — and a guard that silently dropped a value that WAS set would hide
