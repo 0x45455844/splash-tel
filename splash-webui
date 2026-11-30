@@ -411,10 +411,9 @@ function renderStatus(s){
   const m=s.metrics||{};
   const now=Date.now();
   if(telemetryResetDetected(s,now)) clearDerivedSeries();
-  const weightsReleased=!!(s.weights&&s.weights.released);
-  if(weightsReleased&&!lastWeightsReleased) clearDerivedSeries();
+  if(releaseClearFired(s,lastWeightsReleased)) clearDerivedSeries();
   lastWebuiPid=(s.webui&&s.webui.pid)||lastWebuiPid;
-  lastWeightsReleased=weightsReleased;
+  lastWeightsReleased=!!(s.weights&&s.weights.released);
   const decode=rateBetween(live.decodeTokens,m.decode_output_tokens,live.at,now);
   const prefill=rateBetween(live.prefillTokens,m.prefill_input_tokens,live.at,now);
   if(isN(m.decode_output_tokens))live.decodeTokens=m.decode_output_tokens;
@@ -449,6 +448,15 @@ function rateBetween(prevTokens,tokens,at,now){
   const dt=(now-at)/1000;
   if(dt<=0||dt*1000>MAX_RATE_GAP_MS)return null; // rebaseline, never fabricate
   return (tokens-prevTokens)/dt;
+}
+function releaseClearFired(s,prevReleased){
+  // The weights release is the idle window: the engine never resets its own counters on
+  // release, so the page is the only place the derived series can re-base. Only the
+  // released transition fires the clear, never a steady state — the engine answers
+  // `weights.released` from its /status, so a wrong field name here is the one hole this
+  // guard cannot see; the clear is only real if this fires.
+  const released=!!(s.weights&&s.weights.released);
+  return released&&!prevReleased;
 }
 function clearDerivedSeries(){
   for(const k in sparks)sparks[k].length=0;

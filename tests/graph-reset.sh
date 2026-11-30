@@ -70,6 +70,7 @@ const drawSparks=()=>{};
 ${helpers}
 globalThis.__check = {
   sparks, live, pref, telemetryResetDetected, rateBetween, clearDerivedSeries,
+  releaseClearFired,
   MAX_RATE_GAP_MS,
   get lastWebuiPid() { return lastWebuiPid; },
   set lastWebuiPid(v) { lastWebuiPid = v; },
@@ -122,6 +123,25 @@ c.lastWebuiPid = null;
 c.live.decodeTokens = 100; c.live.prefillTokens = 100; c.live.at = n - c.MAX_RATE_GAP_MS - 10;
 check("a suspended page resets the anchor",
       c.telemetryResetDetected(stable, n) === true);
+
+// the weights-release clear: only the loaded -> released transition fires it
+check("a weights-release transition fires the clear",
+      c.releaseClearFired({ metrics: {}, weights: { released: true } }, false) === true);
+check("a steady release does not re-clear",
+      c.releaseClearFired({ metrics: {}, weights: { released: true } }, true) === false);
+check("a first poll that is already released fires (prev is null)",
+      c.releaseClearFired({ metrics: {}, weights: { released: true } }, null) === true);
+check("no release never fires",
+      c.releaseClearFired({ metrics: {} }, false) === false);
+check("an engine that answers weights.released: false never fires",
+      c.releaseClearFired({ metrics: {}, weights: { released: false } }, false) === false);
+
+// a weights release clears the series — the page runs clearDerivedSeries on the transition
+c.sparks.decode.push(1, 2, 3);
+const releaseFired = c.releaseClearFired({ metrics: {}, weights: { released: true } }, false);
+if (releaseFired) c.clearDerivedSeries();
+check("a weights release fires the clear and the series empties",
+      releaseFired && c.sparks.decode.length === 0);
 
 // clearing empties the series, the prefill cursor and the anchor
 c.sparks.decode.push(1, 2, 3); c.sparks.prefill.push(7); c.sparks.mem.push(1); c.pref.startRows = 42;
