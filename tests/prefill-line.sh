@@ -25,6 +25,7 @@ fails=0
 # --- splash-tel (python) ─────────────────────────────────────────────────────
 cat >"$scratch/check-python.py" <<'PY'
 import importlib.machinery, importlib.util, sys
+sys.dont_write_bytecode = True  # the gate must not leave __pycache__/ in the repo
 path = sys.argv[1] + "/splash-tel"
 loader = importlib.machinery.SourceFileLoader("splash_tel", path)
 spec = importlib.util.spec_from_loader("splash_tel", loader)
@@ -81,17 +82,27 @@ check("the counter is cleared at the end of a prefill", "start_rows" not in last
 line = st.prefill_line(status(0, 2048, IDLE), last)
 check("an idle batch reads idle", line == "idle")
 
-# render() places the line under the aggregate prefill line
+# render() places the line directly under the aggregate prefill line — in order
 out = st.render({"scheduler": {"prefilling": 1, "prefill_rows": 1024},
                               "metrics": {"current_prefill_batch": VALID}}, {})
+lines = out.splitlines()
+agg = next(i for i, l in enumerate(lines) if "aggregate" in l)
 check("render places the batch under the aggregate line",
-      "w4 in=512" in out and "IN PROGRESS" not in out)
+      "w4 in=512" in lines[agg + 1] and "IN PROGRESS" not in out)
 
-# render with idle batch while not prefilling -> the idle line shows too
+# render with an idle batch while not prefilling -> the idle line shows directly
+# under the aggregate line. A valid decode batch keeps the decode row from being
+# a second "idle" — the fallback can only be the prefill line.
 out = st.render({"scheduler": {"prefilling": 0, "prefill_rows": 1024},
-                              "metrics": {"current_prefill_batch": IDLE}}, {})
+                              "metrics": {"current_prefill_batch": IDLE,
+                                           "current_decode_batch": {"valid": True,
+                                                                     "width": 1, "input_tokens": 10,
+                                                                     "output_tokens": 0, "wall_ms": 1.0,
+                                                                     "tokens_per_second": 5.0}}}, {})
+lines = out.splitlines()
+agg = next(i for i, l in enumerate(lines) if "aggregate" in l)
 check("render shows the fallback line when the batch is idle",
-      "idle" in out)
+      "idle" in lines[agg + 1] and "w1 in=10" in out)
 
 sys.exit(1 if fails else 0)
 PY
@@ -102,12 +113,12 @@ if command -v node >/dev/null 2>&1; then
     cat >"$scratch/check-js.js" <<'JS'
 const fs = require("fs");
 const src = fs.readFileSync(process.argv[2], "utf8");
-// The prefill telemetry block is self-contained: the pref state, prefillLine and
-// batch. Slice it out of the page and evaluate it.
-const start = src.indexOf("const pref={startRows:null};");
-const end = src.indexOf("function gridRows");
+// The prefill telemetry block is self-contained: isN/num/gb, the pref state,
+// prefillLine, batch and gridRows. Slice it out of the page and evaluate it.
+const start = src.indexOf("const isN=");
+const end = src.indexOf("function setState");
 if (start < 0 || end < 0 || end <= start) { console.error("prefill block not found"); process.exit(2); }
-const prefState = `${src.slice(start, end)}\nglobalThis.__check = { prefillLine, batch, pref };\n`;
+const prefState = `${src.slice(start, end)}\nglobalThis.__check = { prefillLine, batch, gridRows, pref };\n`;
 eval(prefState);
 
 let fails = 0;
@@ -149,11 +160,26 @@ check("the counter is cleared at the end of a prefill", __check.pref.startRows =
 line = __check.prefillLine(status(0, 2048, IDLE));
 check("an idle batch reads idle", line === "idle");
 
+// the webui's own placement: the prefill line is the row directly under the
+// aggregate prefill row, and it carries the output. A valid decode batch keeps
+// the decode row from being a second "idle".
+const validDecode = { valid: true, width: 1, input_tokens: 10, output_tokens: 0, wall_ms: 1.0, tokens_per_second: 5.0 };
+const live = __check.gridRows({ scheduler: { prefilling: 1, prefill_rows: 1024 },
+                                metrics: { current_prefill_batch: VALID, current_decode_batch: validDecode,
+                                           prefill_tokens_per_second: 100, prefill_input_tokens: 8,
+                                           decode_tokens_per_second: 1.5, decode_output_tokens: 2 } });
+check("the webui places the batch directly under the aggregate prefill row",
+      live[1][1].includes("w4 in=512") && live[0][0] === "prefill");
+const idleRows = __check.gridRows({ scheduler: { prefilling: 0, prefill_rows: 1024 },
+                                   metrics: { current_prefill_batch: IDLE, current_decode_batch: validDecode } });
+check("the webui shows the fallback directly under the aggregate row",
+      idleRows[1][1] === "idle" && idleRows[0][0] === "prefill");
+
 process.exit(fails ? 1 : 0);
 JS
     node "$scratch/check-js.js" "$repo/splash-webui" || fails=$((fails + 1))
 else
-    echo "  skipped: node not found (the webui's JS logic is unchanged-behavior-covered by the python cases)"
+    echo "  skipped: node not found — the webui's JS (page-embedded sibling) is unexercised in this run"
 fi
 
 echo
