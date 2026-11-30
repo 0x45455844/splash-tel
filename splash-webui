@@ -336,24 +336,19 @@ const note=t=>{$('note').textContent=t};
 let inflight=null,inflightT0=0,prevState='',lastLog='',lastGood=null;
 const cur={down:false,ready:false};
 const armed={stop:null,restart:null};
-// client-side prefill progress, same logic as splash-tel: the rows counter
-// ticks in 512-token steps ~every 5 s, so measure over a >=10 s window that
-// resets only on real progress.
-const pref={started:false,lastRows:0,processed:0,wT:0,wRows:0};
+// Per-batch prefill telemetry when the engine reports one (the common case);
+// otherwise an honest row count for the prefill in flight. The engine exposes
+// no total prompt length and the rows counter ticks in 512-token steps ~every
+// 5 s, so no rate or remaining figure is shown for it — aggregate throughput
+// lives on the prefill aggregate line.
+const pref={startRows:null};
 function prefillLine(s){
-  const sc=s.scheduler||{},prefilling=sc.prefilling||0,rows=sc.prefill_rows||0,now=performance.now();
-  if(pref.started&&prefilling)pref.processed+=Math.max(0,rows-pref.lastRows);
-  let out='';
-  if(pref.started){
-    const rate=Math.max(0,(rows-pref.wRows)/Math.max((now-pref.wT)/1000,1e-9));
-    if(now-pref.wT>=10000&&rows>pref.wRows){pref.wT=now;pref.wRows=rows}
-    if(prefilling)out=`IN PROGRESS  ${pref.processed} tok at ${rate.toFixed(0)} tok/s (no total exposed)`;
-  }else{
-    pref.wT=now;pref.wRows=rows; // first sighting: seed the rate window
-    if(prefilling)out='IN PROGRESS  0 tok at 0 tok/s (no total exposed)';
-  }
-  pref.started=true;pref.lastRows=rows;
-  return out;
+  const sc=s.scheduler||{},prefilling=sc.prefilling||0,rows=sc.prefill_rows||0;
+  const cpb=(s.metrics||{}).current_prefill_batch||{};
+  if(prefilling&&cpb.valid&&cpb.input_tokens)return batch(cpb);
+  if(!prefilling){pref.startRows=null;return batch(cpb);}
+  if(pref.startRows===null)pref.startRows=rows;
+  return `IN PROGRESS  ${Math.max(0,rows-pref.startRows)} tok (no total exposed)`;
 }
 function batch(b){
   if(!b||!b.valid)return 'idle';
@@ -364,7 +359,7 @@ function gridRows(s){
         sc=s.scheduler||{},rq=s.requests||{},adm=s.admission||{},ttft=m.ttft_ms||{},itl=m.itl_ms||{};
   return [
     ['prefill',`aggregate ${num(m.prefill_tokens_per_second,v=>v.toFixed(0))} tok/s   total ${num(m.prefill_input_tokens)} tok`],
-    ['',prefillLine(s)||batch(m.current_prefill_batch)],
+    ['',prefillLine(s)],
     ['decode',`aggregate ${num(m.decode_tokens_per_second,v=>v.toFixed(1))} tok/s   total ${num(m.decode_output_tokens)} tok`],
     ['',batch(m.current_decode_batch)],
     ['draft',`accept ${num(m.draft_acceptance_rate,v=>(v*100).toFixed(0)+'%')}   accepted ${num(m.accepted_draft_tokens)}/${num(m.drafted_tokens)} drafted`],

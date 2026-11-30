@@ -43,17 +43,6 @@ def resolve_api_key(port: int) -> str:
         return ""
     return key
 
-# Live view of the in-flight prefill. The server exposes no total prompt
-# length, only the cumulative rows counter (a row is one token), so the best
-# possible answer to "how much to go" is "N processed at R tok/s" while
-# scheduler.prefilling > 0. N counts since this splash-tel process started,
-# not since the prefill did.
-# The rows counter only ticks in 512-token steps about every 5 s, so the
-# rate is measured over a >=10 s window (always spans a tick) to keep the
-# number steady.
-RATE_WINDOW = {"t": None, "rows": None}
-
-
 def _stop(signum, frame):
     STOP["stop"] = True
 
@@ -82,29 +71,35 @@ def line(label: str, left: str, right: str = "") -> str:
     return f"{label}{pad}{left:<46}{right}"
 
 
-def prefill_progress(status: dict, last: dict) -> str:
+def batch_line(b: dict) -> str:
+    if not b.get("valid"):
+        return "idle"
+    return (
+        f"w{b.get('width', 0)} in={b.get('input_tokens', 0)} "
+        f"out={b.get('output_tokens', 0)} {b.get('wall_ms', 0):7.1f} ms "
+        f"-> {b.get('tokens_per_second', 0):7.1f} tok/s"
+    )
+
+
+def prefill_line(status: dict, last: dict) -> str:
+    """Per-batch prefill telemetry when the engine reports one (the common
+    case); otherwise an honest row count for the prefill in flight. The
+    engine exposes no total prompt length and the rows counter ticks in
+    512-token steps about every 5 s, so no rate or remaining figure is
+    shown for it — aggregate throughput lives on the prefill line above."""
     sc = status.get("scheduler", {})
-    now = time.monotonic()
     prefilling = sc.get("prefilling", 0) or 0
     rows = sc.get("prefill_rows", 0) or 0
-    last.setdefault("processed", 0)
-    if "t" in last and prefilling:
-        last["processed"] += max(0, rows - last["rows"])
-    last.update(t=now, rows=rows)
-    w = RATE_WINDOW
-    if w["t"] is None:
-        w["t"], w["rows"] = now, rows
-        rate = 0.0
-    else:
-        rate = max(0.0, (rows - w["rows"]) / max(now - w["t"], 1e-9))
-        # Reset the window only on real progress, so a 5 s window that just
-        # missed a 512-row tick extends instead of flashing 0.
-        if now - w["t"] >= 10.0 and rows > w["rows"]:
-            w["t"], w["rows"] = now, rows
-    if prefilling:
-        return (f"IN PROGRESS  {last['processed']} tok at {rate:.0f} tok/s "
-                f"(no total exposed)")
-    return ""
+    cpb = status.get("metrics", {}).get("current_prefill_batch", {}) or {}
+    if prefilling and cpb.get("valid") and cpb.get("input_tokens"):
+        return batch_line(cpb)
+    if not prefilling:
+        last.clear()
+        return batch_line(cpb)
+    if "start_rows" not in last:
+        last["start_rows"] = rows
+    processed = max(0, rows - last["start_rows"])
+    return f"IN PROGRESS  {processed} tok (no total exposed)"
 
 
 def render(status: dict, last: dict) -> str:
@@ -116,17 +111,7 @@ def render(status: dict, last: dict) -> str:
     req = status.get("requests", {})
     adm = status.get("admission", {})
 
-    cpb = m.get("current_prefill_batch", {})
     cdb = m.get("current_decode_batch", {})
-
-    def batch(b):
-        if not b.get("valid"):
-            return "idle"
-        return (
-            f"w{b.get('width', 0)} in={b.get('input_tokens', 0)} "
-            f"out={b.get('output_tokens', 0)} {b.get('wall_ms', 0):7.1f} ms "
-            f"-> {b.get('tokens_per_second', 0):7.1f} tok/s"
-        )
 
     ttft = m.get("ttft_ms", {})
     itl = m.get("itl_ms", {})
@@ -136,10 +121,10 @@ def render(status: dict, last: dict) -> str:
         f"== splash · {state} · memory pressure: {pressure}",
         line("prefill", f"aggregate {num(m.get('prefill_tokens_per_second'), '{:.0f}')} tok/s",
              f"total {num(m.get('prefill_input_tokens'))} tok"),
-        line("          ", prefill_progress(status, last) or batch(cpb)),
+        line("          ", prefill_line(status, last)),
         line("decode", f"aggregate {num(m.get('decode_tokens_per_second'), '{:.1f}')} tok/s",
              f"total {num(m.get('decode_output_tokens'))} tok"),
-        line("          ", batch(cdb)),
+        line("          ", batch_line(cdb)),
         line("draft", f"accept {num(m.get('draft_acceptance_rate'), '{:.0%}')}",
              f"accepted {num(m.get('accepted_draft_tokens'))}/{num(m.get('drafted_tokens'))} drafted"),
         line("latency", f"ttft p50 {num(ttft.get('p50'), '{:.0f}')} ms  p95 {num(ttft.get('p95'), '{:.0f}')} ms",
