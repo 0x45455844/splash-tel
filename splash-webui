@@ -317,8 +317,8 @@ pre{background:#161b22;padding:10px;border-radius:6px;max-height:320px;overflow:
 <div id="note"></div>
 <table id="grid"></table>
 <h2>last ≈ 10 min @ 1 Hz</h2>
-<div class="slabel">decode tok/s</div><canvas id="sp-decode" width="600" height="28"></canvas>
-<div class="slabel">prefill tok/s</div><canvas id="sp-prefill" width="600" height="28"></canvas>
+<div class="slabel">decode tok/s (recent rate between polls)</div><canvas id="sp-decode" width="600" height="28"></canvas>
+<div class="slabel">prefill tok/s (recent rate between polls)</div><canvas id="sp-prefill" width="600" height="28"></canvas>
 <div class="slabel">memory current (G)</div><canvas id="sp-mem" width="600" height="28"></canvas>
 <div class="slabel">kv allocated (G)</div><canvas id="sp-kv" width="600" height="28"></canvas>
 <details id="logs"><summary>log tail — last 100 lines of serve-__PORT__.log
@@ -326,6 +326,10 @@ pre{background:#161b22;padding:10px;border-radius:6px;max-height:320px;overflow:
 <script>
 const REMOTE=__REMOTE__;
 const CAP=600;
+// The decode and prefill sparklines plot a recent rate — the tokens the
+// engine advanced between two polls, divided by the gap between them —
+// not the engine's lifetime aggregate, which decays as the engine ages and
+// cannot show the last few minutes. mem and kv plot the absolute level.
 const sparks={decode:[],prefill:[],mem:[],kv:[]};
 const sparkColor={decode:'#58a6ff',prefill:'#3fb950',mem:'#d29922',kv:'#bc8cff'};
 const $=id=>document.getElementById(id);
@@ -333,7 +337,13 @@ const isN=v=>typeof v==='number'&&isFinite(v);
 const num=(v,f=x=>String(x))=>isN(v)?f(v):'?';
 const gb=v=>isN(v)?(v/2**30).toFixed(2)+' G':'?';
 const note=t=>{$('note').textContent=t};
-let inflight=null,inflightT0=0,prevState='',lastLog='',lastGood=null;
+let inflight=null,inflightT0=0,prevState='',lastLog='',lastGood=null,ticking=false;
+let lastWebuiPid=null,lastWeightsReleased=null;
+// Where the rate series was last anchored, and which lifetime counts it
+// describes. Rebased whenever the lifetime resets or the page was suspended
+// past the gap — a rate over a gap of seconds is not a rate.
+const live={decodeTokens:null,prefillTokens:null,at:0};
+const MAX_RATE_GAP_MS=15000;
 const cur={down:false,ready:false};
 const armed={stop:null,restart:null};
 // Per-batch prefill telemetry when the engine reports one (the common case);
@@ -386,6 +396,8 @@ function renderStatus(s){
   setState(s.ready?'READY':'loading');
   const meta=[];
   if(s.memory_pressure)meta.push('mem pressure: '+s.memory_pressure);
+  const model=s.memory_plan&&s.memory_plan.model&&s.memory_plan.model.model_name;
+  if(model)meta.push('model '+model);
   if(s.webui&&s.webui.up_since)meta.push('up since '+s.webui.up_since);
   $('meta').textContent=meta.join(' · ');
   $('grid').classList.remove('down');
@@ -397,12 +409,51 @@ function renderStatus(s){
     tr.append(th,td);t.append(tr);
   }
   const m=s.metrics||{};
-  const vals={decode:m.decode_tokens_per_second,prefill:m.prefill_tokens_per_second,
-              mem:(s.memory_actual||{}).current_bytes,kv:(s.kv||{}).allocated_bytes};
+  const now=Date.now();
+  if(telemetryResetDetected(s,now)) clearDerivedSeries();
+  const weightsReleased=!!(s.weights&&s.weights.released);
+  if(weightsReleased&&!lastWeightsReleased) clearDerivedSeries();
+  lastWebuiPid=(s.webui&&s.webui.pid)||lastWebuiPid;
+  lastWeightsReleased=weightsReleased;
+  const decode=rateBetween(live.decodeTokens,m.decode_output_tokens,live.at,now);
+  const prefill=rateBetween(live.prefillTokens,m.prefill_input_tokens,live.at,now);
+  if(isN(m.decode_output_tokens))live.decodeTokens=m.decode_output_tokens;
+  if(isN(m.prefill_input_tokens))live.prefillTokens=m.prefill_input_tokens;
+  live.at=now;
+  const vals={decode:decode,prefill:prefill,
+              mem:(s.memory_actual||{}).current_bytes,
+              kv:(s.kv||{}).allocated_bytes};
   for(const k in sparks){
     const v=vals[k];
-    if(isN(v)){sparks[k].push((k==='mem'||k==='kv')?v/2**30:v);if(sparks[k].length>CAP)sparks[k].shift()}
+    if(!isN(v))continue;
+    sparks[k].push((k==='mem'||k==='kv')?v/2**30:v);
+    if(sparks[k].length>CAP)sparks[k].shift();
   }
+  drawSparks();
+}
+function telemetryResetDetected(s,now){
+  const m=s.metrics||{};
+  const pid=(s.webui&&isN(s.webui.pid))?s.webui.pid:null;
+  if(pid&&lastWebuiPid&&pid!==lastWebuiPid)return true;
+  const prefill=m.prefill_input_tokens,decode=m.decode_output_tokens;
+  if(isN(prefill)&&live.prefillTokens!==null&&prefill<live.prefillTokens)return true;
+  if(isN(decode)&&live.decodeTokens!==null&&decode<live.decodeTokens)return true;
+  // The page was suspended: the anchor is far in the past, so the next
+  // interval is not a rate. Treat it as a baseline, not a rate.
+  if(live.at&&now-live.at>MAX_RATE_GAP_MS)return true;
+  return false;
+}
+function rateBetween(prevTokens,tokens,at,now){
+  if(!isN(tokens)||!isN(prevTokens))return null;
+  if(tokens<prevTokens)return null; // a lifetime reset is a clear, not a rate
+  const dt=(now-at)/1000;
+  if(dt<=0||dt*1000>MAX_RATE_GAP_MS)return null; // rebaseline, never fabricate
+  return (tokens-prevTokens)/dt;
+}
+function clearDerivedSeries(){
+  for(const k in sparks)sparks[k].length=0;
+  pref.startRows=null;
+  live.decodeTokens=null;live.prefillTokens=null;live.at=0;
   drawSparks();
 }
 function drawSparks(){
@@ -494,12 +545,14 @@ $('copy').addEventListener('click',async e=>{
     note('log copied');setTimeout(()=>note(''),1500)}catch(err){}
 });
 async function tick(){
+  if(ticking)return; // a tick in flight: its awaits pace the next one
+  ticking=true;
   try{
     const d=await (await fetch('/api/status')).json();
     d.down?setDown(d.last_seen,d.error):renderStatus(d);
   }catch(e){
     setDown(lastGood?lastGood.toLocaleString():null);
-  }
+  }finally{ticking=false}
   tickButtons();
   if(!REMOTE&&$('logs').open)fetchLogs();
 }

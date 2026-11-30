@@ -117,8 +117,10 @@ def render(status: dict, last: dict) -> str:
     itl = m.get("itl_ms", {})
     state = "READY" if status.get("ready") else "loading"
     pressure = status.get("memory_pressure", "?")
+    model = (status.get("memory_plan") or {}).get("model") or {}
+    model_name = model.get("model_name") if isinstance(model, dict) else None
     out = [
-        f"== splash · {state} · memory pressure: {pressure}",
+        f"== splash · {state} · model {model_name if model_name else '?'} · memory pressure: {pressure}",
         line("prefill", f"aggregate {num(m.get('prefill_tokens_per_second'), '{:.0f}')} tok/s",
              f"total {num(m.get('prefill_input_tokens'))} tok"),
         line("          ", prefill_line(status, last)),
