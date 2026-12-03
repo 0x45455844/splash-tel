@@ -153,16 +153,20 @@ SPLASH_CTL_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 # Which model the running engine actually holds, "" when nothing answers. Read
 # before MODEL is resolved (step 2 asks it) and again after `up`.
 #
-# The lock is the offline hint; /status is the answer, and it is used when the
-# lock is missing, unreadable, or malformed. That fallback is not a nicety:
-# readiness is decided by `curl /ready`, NOT by the lock, so a live engine with
-# no lock would read as "nothing is running", resolve the box default, and get
-# restarted onto it — the accident this step exists to prevent. The engine
-# answers for its own model.
+# The engine is the only party that knows what it holds, so /status is asked
+# FIRST and the lock answers only when nothing does. The lock is a file some
+# launch left behind; it is never re-written when the engine changes what it
+# holds, so a lock naming a weight the engine no longer serves used to read as
+# that weight: no restart (the two agreed with each other), and the box's
+# models.json row re-pointed at a model the engine never served, so pi declared
+# a weight that is not resident. The lock still earns its place: readiness is
+# decided by `curl /ready`, NOT by the lock, so an engine that answers nothing
+# must not read as "nothing is running" and get restarted onto the box default
+# — the accident the lock exists to prevent.
 live_model() {
-    lm=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("model",""))' \
+    lm=$(live_model_status)
+    [ -n "$lm" ] || lm=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("model",""))' \
         "$HOME/Library/Application Support/Splash/runtime/serve-${PORT}.lock" 2>/dev/null)
-    [ -n "$lm" ] || lm=$(live_model_status)
     printf '%s\n' "$lm"
 }
 

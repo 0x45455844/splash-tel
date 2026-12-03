@@ -2,7 +2,7 @@
 # tests/splash-up-args.sh — splash-up reads its arguments before it acts, and
 # only acts on them at the end.
 #
-# Gates for roadmap ids SU1 and SU4. `splash-up --help` used to run the whole
+# Gates for roadmap ids SU1, SU2 and SU4. `splash-up --help` used to run the whole
 # launch: mint a key, re-point this box's models.json row, and RESTART the engine
 # when the resident model was not the one it resolved — and only then hand the
 # flag to pi. Asking how to use the launcher was the thing that ran it.
@@ -36,6 +36,7 @@ bad() { echo "  FAIL $*" >&2; fails=$((fails + 1)); }
 
 BOX_DEFAULT="a/BoxDefault:V1"
 LIVE_MODEL="b/LiveResident:V2"
+LOCK_STALE_MODEL="c/StaleLock:V9"
 STOCK_UNUSED="unsloth/Qwen3.8-27B-GGUF:UD-Q6_K_XL"
 
 box=$scratch/box
@@ -223,6 +224,22 @@ verbs | grep -q '^restart ' && bad "RESTARTED a live engine because a lock file 
                             || ok "no restart verb with the lock gone and /status answering"
 [ "$(row_id)" = "$LIVE_MODEL" ] && ok "the row names the model /status reported, not the box default" \
                                 || bad "row id is $(row_id), expected $LIVE_MODEL"
+
+echo "== a stale lock does not outrank what the engine says it serves =="
+# SU2: the lock is a file some launch left behind, and nothing re-writes it when
+# the engine changes what it holds. Read first, it agreed with itself and lost:
+# no restart verb, and the models.json row re-pointed at a model the engine
+# never served, so pi declared a weight that is not resident. The engine is the
+# only party that knows what it holds.
+live_up "$LOCK_STALE_MODEL"
+seed_models_json
+out=$(export FAKE_STATUS_MODEL="$LIVE_MODEL" FAKE_STATUS_PORT="$PORT"; run)
+case "$out" in *"keeping it"*) ok "the engine's answer is what got kept";; *) bad "silent about the live engine: $out";; esac
+case "$out" in *"$LOCK_STALE_MODEL"*) bad "the stale lock's model leaked into the output: $out";; *) ok "the lock's model appears nowhere in what the launcher says";; esac
+verbs | grep -q '^restart ' && bad "RESTARTED on a lock/engine disagreement nobody asked about: $(verbs | tr '\n' ';')" \
+                            || ok "no restart verb — a disagreement is not a request to switch"
+[ "$(row_id)" = "$LIVE_MODEL" ] && ok "the row names the engine's answer, not the lock's" \
+                                || bad "row id is $(row_id), expected the engine's $LIVE_MODEL (the lock said $LOCK_STALE_MODEL)"
 
 echo "== a restart that does not deliver the model is an error, not a silent pi =="
 # The post-restart re-check: without it, pi starts on a model the server is not
