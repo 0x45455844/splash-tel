@@ -186,7 +186,7 @@ from a local probe.
 | `~/Library/Application Support/Splash/api-keys/<name>-<port>` | the key a **mirror** of another box uses (kept separate from `<port>`, which is this box's own) |
 | `~/Library/Application Support/Splash/mirrors.txt` | mirror names: `<name> <host> <server-port> <page-port>` |
 | `~/Library/Logs/splash/mirror-<name>.log` / `.pid` | the mirror's own output and pid |
-| `~/Library/Application Support/Splash/runtime/serve-<port>.lock` | which model the live server serves (`splash-up` checks this before reusing a running server) |
+| `~/Library/Application Support/Splash/runtime/serve-<port>.lock` | the model the last `splash-ctl up` asked for — `splash-up` asks the live engine's `/status` first and reads this only when nothing answers, because nothing re-writes the lock when the engine changes what it holds |
 | `~/.pi/agent/models.json` | the `Splash` provider entry and its ONE model row: `splash-up` keeps the row's `id` on what it serves and writes nothing else — sampling stays yours (first edit keeps a `.bak`) |
 | `~/.tools/splash/` | splash-m1 program tree (M2 boxes only; `SPLASH_M1_HOME`) |
 

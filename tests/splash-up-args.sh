@@ -83,12 +83,12 @@ cat >"$box/bin/curl" <<'EOF'
 # fake curl: answers /status with whatever model the fixture says is resident.
 # It exists for the state a lock file cannot express: an engine that ANSWERS
 # while its lock is gone. Readiness is decided by /ready, not by the lock, so
-# that combination restarts a live engine unless live_model falls back to
-# /status — and a fixture whose "is it up?" is "is the lock there?" cannot see it.
+# that combination would restart a live engine if the launcher trusted the lock
+# alone — and a fixture whose "is it up?" is "is the lock there?" cannot see it.
 printf '%s\n' "$*" >>"${CURL_LOG:-/dev/null}"
 # Port-aware, and that is the point: an engine answers on ITS port, so a fake
-# that answers /status for any port lets a fallback that hardcoded 8100 pass
-# every assertion — and on a real second port that fallback would read another
+# that answers /status for any port lets a /status call that hardcoded 8100 pass
+# every assertion — and on a real second port that call would read another
 # engine's model and restart this one onto it. Only FAKE_STATUS_PORT answers.
 url=""
 for a in "$@"; do case "$a" in http*) url="$a";; esac; done
@@ -270,12 +270,14 @@ rm -f "$(lock_path 8201)"
 PORT=8100
 
 echo
-echo "== the /status fallback asks ITS port, not 8100 =="
-# The fallback is new code and its port was unfenced: hardcoding 8100 into the
-# `key --show` argument and the /status URL passed every assertion, because the
-# only no-lock group ran on 8100 and the fake answered any port. On a real
-# second port that mutation reads ANOTHER engine's model and restarts this one
-# onto it — F1's accident, off the default port.
+echo "== the /status call asks ITS port, not 8100 =="
+# /status is asked FIRST (SU2) and the lock answers only when nothing does, so this
+# call is the primary read and its port is the fence: hardcoding 8100 into the
+# `key --show` argument and the /status URL passed every assertion while the fake
+# answered any port. The no-lock groups this fence was written against ran on 8100;
+# this one runs on 8201, so a hardcoded port now fails here. On a real second port
+# that mutation reads ANOTHER engine's model and restarts this one onto it — F1's
+# accident, off the default port.
 PORT=8201
 rm -f "$runtime"/serve-*.lock
 seed_models_json
