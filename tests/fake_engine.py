@@ -12,6 +12,10 @@ passing for the wrong reason. The shape that matters:
   GET /v1/models    401 unless the bearer is --key; otherwise a model row whose
                     id is --model. This is the only route that answers the
                     question "which model is served here".
+  GET /status       keyed the same way (measured on 1.7.2: 200 with the box
+                    key, 401 without): {"instance": {"model": M}} — the read
+                    splash-up's live_model() makes. A port whose key file is
+                    absent meets its REFUSAL here: 401 to the empty bearer.
 
 Flags:
   --port P --key K --model M
@@ -107,6 +111,12 @@ class Handler(BaseHTTPRequestHandler):
                 self._send(200, b"ok")
             else:
                 self._send(503, b"loading")
+            return
+        if self.path == "/status":
+            if self.headers.get("Authorization") != "Bearer " + a.key:
+                self._send(401, {"error": "invalid api key"})
+                return
+            self._send(200, {"instance": {"model": a.model}})
             return
         if self.path.startswith("/v1/models"):
             if a.models_late and (time.time() - STARTED) < a.models_late:

@@ -55,7 +55,18 @@ printf '%s\n' "$*" >>"$CTL_LOG"
 lock="$HOME/Library/Application Support/Splash/runtime/serve-${PORT:-8100}.lock"
 case "$1" in
     key)
-        [ "${2:-}" = "--show" ] && printf 'faked-key-for-tests\n'
+        # Honest key store, the way the real one splits the two forms: `key`
+        # MINTS, `key --show` reads and exits 1 when there is no file — it
+        # never generates. A fixture whose --show always answers cannot express
+        # the SU5b event: an engine up while the key file is ABSENT.
+        kf="$HOME/Library/Application Support/Splash/api-keys/${PORT:-8100}"
+        if [ "${2:-}" = "--show" ]; then
+            [ -s "$kf" ] || exit 1
+            cat "$kf"
+            exit 0
+        fi
+        mkdir -p "$(dirname "$kf")"
+        [ -s "$kf" ] || printf 'faked-key-for-tests\n' >"$kf"
         exit 0 ;;
     up)
         # "Ready" is answered by the ENGINE (/ready), not by the lock file, so
@@ -85,20 +96,59 @@ cat >"$box/bin/curl" <<'EOF'
 # while its lock is gone. Readiness is decided by /ready, not by the lock, so
 # that combination would restart a live engine if the launcher trusted the lock
 # alone — and a fixture whose "is it up?" is "is the lock there?" cannot see it.
+#
+# The /status read needs the HTTP CODE, not just the body — 401 is a REFUSAL
+# and "nobody home" is a different event (SU5b) — so the launcher asks with
+# curl's own body/code split, which this fake implements:
+#   -o FILE     the body goes to FILE
+#   -w FORMAT   FORMAT goes to stdout with %{http_code} replaced
+# A call with neither gets the body on stdout, like plain curl.
+#   FAKE_STATUS_MODEL  the model the engine serves (unset: nothing answers)
+#   FAKE_STATUS_PORT   which port answers
+#   FAKE_STATUS_KEY    when set, the bearer the engine accepts: any other
+#                      bearer gets FAKE_STATUS_CODE (default 401 — the refusal)
+#   FAKE_STATUS_CODE   the wrong-bearer answer, for the codes that are NOT a
+#                      refusal (500: an engine that answers must not collapse
+#                      into REFUSED and lose the lock fallback)
 printf '%s\n' "$*" >>"${CURL_LOG:-/dev/null}"
 # Port-aware, and that is the point: an engine answers on ITS port, so a fake
 # that answers /status for any port lets a /status call that hardcoded 8100 pass
 # every assertion — and on a real second port that call would read another
 # engine's model and restart this one onto it. Only FAKE_STATUS_PORT answers.
-url=""
-for a in "$@"; do case "$a" in http*) url="$a";; esac; done
+url=""; out=""; fmt=""; auth=""; prev=""
+for a in "$@"; do
+    case "$prev" in
+        -o)  out=$a;  prev=""; continue ;;
+        -w)  fmt=$a;  prev=""; continue ;;
+        -H)  auth=$a; prev=""; continue ;;
+        -m)  prev=""; continue ;;
+    esac
+    case "$a" in
+        -o|-w|-H|-m) prev=$a ;;
+        http*) url=$a ;;
+    esac
+done
 port=${url##*:}; port=${port%%/*}; port=${port%%/v1*}
+answer() {
+    if [ -n "$out" ]; then printf '%s\n' "$2" >"$out"; else printf '%s\n' "$2"; fi
+    [ -z "$fmt" ] || printf '%s' "$fmt" | sed "s/%{http_code}/$1/"
+}
 case "$url" in
     */status|*/ready)
-        [ "${FAKE_STATUS_MODEL:-}" ] && [ "$port" = "${FAKE_STATUS_PORT:-}" ] || exit 22
+        if [ -z "${FAKE_STATUS_MODEL:-}" ] || [ "$port" != "${FAKE_STATUS_PORT:-}" ]; then
+            # nothing home: the code curl reports for a failed connection
+            answer 000 ""
+            exit 22
+        fi
         case "$url" in
-            */status) printf '{"instance": {"model": "%s"}}\n' "$FAKE_STATUS_MODEL" ;;
-            *)        printf 'ok\n' ;;
+            */status)
+                if [ -n "${FAKE_STATUS_KEY:-}" ] && [ "$auth" != "Bearer $FAKE_STATUS_KEY" ]; then
+                    answer "${FAKE_STATUS_CODE:-401}" '{"error": "invalid api key"}'
+                    exit 22
+                fi
+                answer 200 "{\"instance\": {\"model\": \"$FAKE_STATUS_MODEL\"}}"
+                ;;
+            *) answer 200 'ok' ;;
         esac
         exit 0 ;;
 esac
@@ -144,6 +194,8 @@ run() {
         ${THINKING:+THINKING="$THINKING"} \
         ${FAKE_STATUS_MODEL:+FAKE_STATUS_MODEL="$FAKE_STATUS_MODEL"} \
         ${FAKE_STATUS_PORT:+FAKE_STATUS_PORT="$FAKE_STATUS_PORT"} \
+        ${FAKE_STATUS_KEY:+FAKE_STATUS_KEY="$FAKE_STATUS_KEY"} \
+        ${FAKE_STATUS_CODE:+FAKE_STATUS_CODE="$FAKE_STATUS_CODE"} \
         ${FAKE_RESTART_MODEL:+FAKE_RESTART_MODEL="$FAKE_RESTART_MODEL"} \
         sh "$box/bin/splash-up" "$@" </dev/null 2>&1
 }
@@ -240,6 +292,75 @@ verbs | grep -q '^restart ' && bad "RESTARTED on a lock/engine disagreement nobo
                             || ok "no restart verb — a disagreement is not a request to switch"
 [ "$(row_id)" = "$LIVE_MODEL" ] && ok "the row names the engine's answer, not the lock's" \
                                 || bad "row id is $(row_id), expected the engine's $LIVE_MODEL (the lock said $LOCK_STALE_MODEL)"
+
+echo "== an engine that REFUSES our key is refused, not 'nothing resident' =="
+# SU5b's event: a server started by hand, or one launched before its key file
+# existed — the port answers /status and 401s the ask (here: the empty bearer,
+# because the key file is absent). That is NOT "nothing is running": resolving
+# the box default off it re-points this box's models.json row at a model the
+# answering engine never served, and step 2 RESTARTS the engine that answered.
+no_live
+seed_models_json
+out=$(export FAKE_STATUS_MODEL="$LIVE_MODEL" FAKE_STATUS_PORT="$PORT" FAKE_STATUS_KEY="deadbeefdeadbeefdeadbeefdeadbeef"; run); rc=$?
+[ "$rc" -ne 0 ] && ok "exit non-zero on a refusal (got $rc)" || bad "exit 0 while the port refused our key"
+case "$out" in *REFUSED*) ok "names the refusal";; *) bad "does not name the refusal: $out";; esac
+case "$out" in *"keeping it"*|*"$BOX_DEFAULT"*) bad "resolved a default off a refusal: $out";; *) ok "no default resolved, nothing kept on a guess";; esac
+verbs | grep '^key' | grep -v -- '--show' | grep -q . \
+    && bad "minted a key for the refusing engine: $(verbs | tr '\n' ';')" \
+    || ok "no key mint — the refusal was read before any secret was created"
+verbs | grep -q '^restart ' && bad "RESTARTED the engine that answered: $(verbs | tr '\n' ';')" \
+                            || ok "no restart verb — the engine that answered stayed untouched"
+verbs | grep -q '^up ' && bad "handed out an up verb on a refused port: $(verbs | tr '\n' ';')" \
+                       || ok "no up verb either (a second engine onto a live port is the other half of the accident)"
+[ "$(row_id)" = "z/OldRow:V0" ] && ok "the models.json row was not re-pointed at a model nobody serves" \
+                                || bad "row id is $(row_id) — a refusal re-pointed it"
+[ ! -f "$box/pi.log" ] && ok "pi never started on an unverified engine" || bad "pi ran: $(tr '\n' ' ' <"$box/pi.log")"
+
+echo "== a refusal is not every other wrong answer: 403 refuses, 500 does not =="
+# The two verdicts must not collapse into each other at either edge. 403 is a
+# refusal too; a 500 is an engine that ANSWERED without naming itself — that is
+# UNANSWERED, and it keeps the lock fallback, or the SU1 accident comes back
+# wearing a status code.
+live_up "$LIVE_MODEL"
+seed_models_json
+printf 'stale-box-key\n' >"$box/home/Library/Application Support/Splash/api-keys/$PORT"
+out=$(export FAKE_STATUS_MODEL="$LIVE_MODEL" FAKE_STATUS_PORT="$PORT" FAKE_STATUS_KEY="deadbeefdeadbeefdeadbeefdeadbeef" FAKE_STATUS_CODE=403; run); rc=$?
+[ "$rc" -ne 0 ] && case "$out" in *REFUSED*) ok "403 is the same verdict as 401: refused";; *) bad "403 not named a refusal: $out";; esac \
+                  || bad "403 exited 0"
+no_live
+live_up "$LIVE_MODEL"
+seed_models_json
+printf 'stale-box-key\n' >"$box/home/Library/Application Support/Splash/api-keys/$PORT"
+out=$(export FAKE_STATUS_MODEL="$LIVE_MODEL" FAKE_STATUS_PORT="$PORT" FAKE_STATUS_KEY="deadbeefdeadbeefdeadbeefdeadbeef" FAKE_STATUS_CODE=500; run); rc=$?
+case "$out" in *REFUSED*) bad "a 500 was called a refusal — the verdicts collapsed: $out";; *) ok "a 500 is not a refusal";; esac
+case "$out" in *"keeping it"*) ok "and it keeps the lock fallback (the SU1 accident stays prevented)";; *) bad "500 lost the lock fallback: $out";; esac
+verbs | grep -q '^restart ' && bad "RESTARTED on a 500 + lock: $(verbs | tr '\n' ';')" || ok "no restart verb on the 500"
+rm -f "$box/home/Library/Application Support/Splash/api-keys/$PORT"
+
+echo "== a named model does not get to restart a refusing engine =="
+# The switch verb reads the lock when /status will not identify itself; under a
+# refusal that guess is the only thing standing between a live engine and a
+# restart. A named model is still a named model — but not against an engine
+# this box cannot even authenticate to.
+live_up "$LIVE_MODEL"
+seed_models_json
+out=$(export MODEL="$BOX_DEFAULT" FAKE_STATUS_MODEL="$LIVE_MODEL" FAKE_STATUS_PORT="$PORT" FAKE_STATUS_KEY="deadbeefdeadbeefdeadbeefdeadbeef"; run); rc=$?
+[ "$rc" -ne 0 ] && ok "exit non-zero (got $rc)" || bad "exit 0 — the switch ran past a refusal"
+case "$out" in *REFUSED*) ok "says why: refused, not switched";; *) bad "no refusal named: $out";; esac
+verbs | grep -q '^restart ' && bad "RESTARTED the refusing engine on a lock's guess: $(verbs | tr '\n' ';')" \
+                            || ok "no restart verb — the lock's guess did not buy the switch"
+
+echo "== an engine that answers with NO key is kept, not refused =="
+# The empty-bearer ask must not collapse into REFUSED: a server started without
+# a key answers it, and SU2's rule — the engine answers for its own model —
+# still applies. A fixture that refused every keyless ask would die here.
+no_live
+seed_models_json
+out=$(export FAKE_STATUS_MODEL="$LIVE_MODEL" FAKE_STATUS_PORT="$PORT"; run); rc=$?
+[ "$rc" -eq 0 ] && ok "a keyless engine that answers is a healthy box (exit 0)" \
+                || bad "died on an engine that answered the empty ask: $out"
+case "$out" in *"keeping it"*) ok "its model is kept (the answer is read, not refused)";; *) bad "silent about the answering engine: $out";; esac
+verbs | grep -q '^restart ' && bad "RESTARTED a keyless engine that answered: $(verbs | tr '\n' ';')" || ok "no restart verb"
 
 echo "== a restart that does not deliver the model is an error, not a silent pi =="
 # The post-restart re-check: without it, pi starts on a model the server is not

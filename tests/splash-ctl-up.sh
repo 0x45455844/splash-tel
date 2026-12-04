@@ -285,6 +285,43 @@ case "$out" in *"did not answer /v1/models"*) bad "called a refusal 'unanswered'
 held_alive && ok "still no restart verb" || bad "up touched the foreign engine"
 release
 
+group "splash-up on a refusing port: refused, with no default and no verb (SU5b)"
+# The gate, on a REAL socket: the engine answers /status and 401s the ask while
+# the key file is ABSENT (a server started by hand, or one launched before its
+# key file existed). splash-up's own reads used to fold that refusal into
+# "nothing resident": the no-tty path resolved the box default, re-pointed this
+# box's models.json row at it, and step 2 held out the restart verb. The
+# fixture's key file is removed for the duration and restored after — every
+# later group needs OUR key in the store.
+cp "$repo/splash-up" "$box/bin/splash-up"
+MODEL_STOCK_ID="unsloth/Qwen3.8-27B-GGUF:UD-Q6_K_XL"   # what splash-up serves with no models.list
+hold "$THEIRS" "$THEIR_KEY"
+rm -f "$keys/$PORT"
+rm -rf "$box/agent"
+out=$(env -i PATH="$box/bin:/usr/bin:/bin:/usr/sbin:/sbin" HOME="$box/home" \
+    CHILD_LOG="$box/child.log" FAKE_ENGINE="$FAKE_ENGINE" \
+    SPLASH_CMD=fake-splash PORT="$PORT" MODEL_LIST="$box/models.list" \
+    PI_CODING_AGENT_DIR="$box/agent" \
+    sh "$box/bin/splash-up" </dev/null 2>&1); rc=$?
+echo "$out" | tail -2 | sed 's/^/  | /'
+[ "$rc" -ne 0 ] && ok "exit non-zero ($rc)" || bad "exit 0 while the port refused our key"
+case "$out" in *REFUSED*) ok "answers 'refused' distinctly";; *) bad "does not name the refusal: $out";; esac
+case "$out" in *"$MODEL_STOCK_ID"*) bad "resolved the box default off a refusal: $out";; *) ok "no box default in sight";; esac
+[ ! -f "$box/agent/models.json" ] && ok "no models.json written — no row re-pointed at a model the engine never served" \
+                                  || bad "models.json was written off a refusal: $(cat "$box/agent/models.json")"
+[ ! -s "$keys/$PORT" ] && ok "no key minted for the refusing engine" || bad "minted a key the answering server was never handed"
+held_alive && ok "...and the engine that answered is still alive — no restart verb" \
+           || bad "splash-up touched the foreign engine"
+# regression containment: if a future version does call up, its child is a
+# fake-splash recorded in the pid file — take it out of the port before the
+# next group waits on it.
+if [ -f "$logdir/serve-$PORT.pid" ]; then
+    kill -KILL "$(cat "$logdir/serve-$PORT.pid")" 2>/dev/null
+    rm -f "$logdir/serve-$PORT.pid"
+fi
+release
+printf '%s\n' "$OUR_KEY" >"$keys/$PORT"
+
 group "answering /ready with no model row behind it"
 # A synthetic state, here for one reason: the third verdict has to be reachable,
 # or "refused" and "no answer" collapse back into a single branch.

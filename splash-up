@@ -92,6 +92,14 @@ set -u
 
 die() { echo "splash-up: $*" >&2; exit 1; }
 
+# The one answer /status can give that must not flow into a default: the port
+# ANSWERED and would not take our key. Nothing here may resolve a model, write
+# a row, or hand out a server verb from that state — see live_model_status.
+die_refused() {
+    echo "splash-up: :$PORT answered but REFUSED our API key — something runs there that was not started with this box's key (a server started by hand, or one launched before its key file existed). Not resolving a default and not restarting it: that engine is not ours to switch. 'splash-ctl status $PORT' names the pid; stop it by hand if it is yours." >&2
+    exit 1
+}
+
 MODEL_STOCK="unsloth/Qwen3.8-27B-GGUF:UD-Q6_K_XL"
 PORT="${PORT:-8100}"
 
@@ -150,33 +158,79 @@ done
 # reader below needs it to resolve the key, and it is derived from $0 alone.
 SPLASH_CTL_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 
-# Which model the running engine actually holds, "" when nothing answers. Read
-# before MODEL is resolved (step 2 asks it) and again after `up`.
+# What this port ANSWERS about its model, as three verdicts — the same
+# separation splash-ctl's verification makes (SU3): a REFUSAL means something
+# IS there and our key is not its key, which is not the event "nobody home".
+# Folding the two together is what let a hand-started engine read as "nothing
+# resident" and get restarted onto the box default (SU5b).
+#   0  id on stdout — the engine answered for a model
+#   1  REFUSED      — 401/403 from /status
+#   2  UNANSWERED   — no connection, no /status, unparseable body, no model row
 #
-# The engine is the only party that knows what it holds, so /status is asked
-# FIRST and the lock answers only when nothing does. The lock is a file some
-# launch left behind; it is never re-written when the engine changes what it
-# holds, so a lock naming a weight the engine no longer serves used to read as
-# that weight: no restart (the two agreed with each other), and the box's
-# models.json row re-pointed at a model the engine never served, so pi declared
-# a weight that is not resident. The lock still earns its place: readiness is
-# decided by `curl /ready`, NOT by the lock, so an engine that answers nothing
-# must not read as "nothing is running" and get restarted onto the box default
-# — the accident the lock exists to prevent.
-live_model() {
-    lm=$(live_model_status)
-    [ -n "$lm" ] || lm=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("model",""))' \
-        "$HOME/Library/Application Support/Splash/runtime/serve-${PORT}.lock" 2>/dev/null)
-    printf '%s\n' "$lm"
+# The HTTP CODE is the verdict, so the body goes to a file and the code comes
+# back on stdout (`-o`/`-w`): `curl -f` answers 22 for every 4xx and cannot
+# tell a refusal from a broken route — and a 500 must stay UNANSWERED, because
+# that verdict is the one the lock fallback lives on.
+live_model_status() {
+    # `key --show` is the non-minting form: a reader of the model must never be
+    # the thing that creates a secret. A missing key file asks with an EMPTY
+    # bearer on purpose — a server started without a key must still be able to
+    # answer for itself, and the one that answers 401 to the empty ask is
+    # exactly the event REFUSED names.
+    lms_key=$("$SPLASH_CTL_DIR/splash-ctl" key --show "$PORT" 2>/dev/null)
+    lms_body=$(mktemp "${TMPDIR:-/tmp}/splash-up-status.XXXXXX") || return 2
+    lms_code=$(curl -s -m 5 -H "Authorization: Bearer ${lms_key:-}" \
+        -o "$lms_body" -w '%{http_code}' "http://127.0.0.1:$PORT/status" 2>/dev/null)
+    case "$lms_code" in
+        401|403) rm -f "$lms_body"; return 1 ;;
+        2*)
+            lms_id=$(python3 -c 'import json,sys
+try:
+    d = json.load(open(sys.argv[1]))
+except Exception:
+    sys.exit(0)
+m = (d.get("instance") or {}).get("model", "")
+if isinstance(m, str):
+    print(m)' "$lms_body" 2>/dev/null)
+            rm -f "$lms_body"
+            [ -n "$lms_id" ] && { printf '%s\n' "$lms_id"; return 0; }
+            return 2 ;;
+    esac
+    rm -f "$lms_body"
+    return 2
 }
 
-# `key --show` is the non-minting form: a reader of the model must never be the
-# thing that creates a secret.
-live_model_status() {
-    curl -sf -m 5 -H "Authorization: Bearer $("$SPLASH_CTL_DIR/splash-ctl" key --show "$PORT" 2>/dev/null)" \
-        "http://127.0.0.1:$PORT/status" 2>/dev/null \
-        | python3 -c 'import json,sys; d = json.load(sys.stdin); print((d.get("instance") or {}).get("model", ""))' 2>/dev/null
+# Which model is resident, and WHO said so: the engine is the only party that
+# knows what it holds, so /status is asked FIRST and the lock answers only on
+# UNANSWERED. The lock is a file some launch left behind and nothing re-writes
+# it when the engine changes what it holds, so a lock naming a weight the
+# engine no longer serves used to read as that weight (SU2). Under a REFUSAL
+# the lock gets NO vote: a file cannot name the engine that will not identify
+# itself, and acting on the file's guess is how the launcher restarts an engine
+# it never verified. The lock still earns its place on UNANSWERED: readiness is
+# `curl /ready`, not the lock, so an engine that answers nothing must not read
+# as "nothing is running" and get restarted onto the box default — the accident
+# the lock exists to prevent.
+#   0 id on stdout | 1 REFUSED | 2 nothing resident
+live_model() {
+    lm=$(live_model_status); lms=$?
+    [ "$lms" -eq 0 ] && { printf '%s\n' "$lm"; return 0; }
+    [ "$lms" -eq 1 ] && return 1
+    lm=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("model",""))' \
+        "$HOME/Library/Application Support/Splash/runtime/serve-${PORT}.lock" 2>/dev/null)
+    [ -n "$lm" ] && { printf '%s\n' "$lm"; return 0; }
+    return 2
 }
+
+# Ask the port BEFORE anything is resolved, minted, or written: a REFUSAL must
+# not flow into a default. Downstream of this point the box default would
+# re-point this box's models.json row at a model the answering engine never
+# served, and step 2 would restart the engine that answered — the accident
+# SU5b names. The answer is reused by the no-tty resolution below; step 2
+# re-reads, because a user thinking at the menu is time in which the port can
+# change hands.
+resident=$(live_model); resident_rc=$?
+[ "$resident_rc" -eq 1 ] && die_refused
 
 # Per-box model menu. Hardware differs per box, so the menu lives OUTSIDE
 # git: models.list next to the scripts in the repo checkout. One entry per
@@ -244,7 +298,8 @@ if [ -z "${MODEL:-}" ]; then
         # unnamed model is not a request to change what a live engine serves,
         # and the change is a restart that drops the resident weights and every
         # session using them. Keep what is resident and say what would change it.
-        live="$(live_model)"
+        # The read is the one taken above, before any verb could change the port.
+        live=""; [ "$resident_rc" -eq 0 ] && live="$resident"
         if [ -n "$live" ]; then
             MODEL="$live"
             echo "splash-up: :$PORT is already up with $live and no MODEL was asked for; keeping it (MODEL=<id> splash-up, or the menu on a terminal, switches)"
@@ -408,8 +463,11 @@ PYEOF
 # keeps the resident model when MODEL was unset, so an unattended launch does not
 # restart an engine by accident).
 # That a model is resident is what the lock or the engine reports; both are
-# silent only when nothing is answering on $PORT.
-live="$(live_model)"
+# silent only when nothing is answering on $PORT — and a port that ANSWERS but
+# refuses our key is not silent: it is a refusal, and it dies here, before the
+# restart verb below.
+live=$(live_model); live_rc=$?
+[ "$live_rc" -eq 1 ] && die_refused
 if [ -n "$live" ] && [ "$live" != "$MODEL" ]; then
     echo "splash-up: :$PORT serves '$live'; restarting with $MODEL"
     "$SPLASH_CTL_DIR/splash-ctl" restart "$PORT" || die "server restart failed"
