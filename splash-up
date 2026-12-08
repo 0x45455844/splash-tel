@@ -61,6 +61,14 @@
 # tuning env vars (see `splash-ctl help`); they pass through from splash-up
 # too.
 #   PI_PROVIDER_NAME provider entry in models.json, default Splash
+#   LM_SAMPLER       the LM1 recorder this launcher spawns once the engine is
+#                    verified (default $HOME/.pi/scripts/lm-sampler — the
+#                    neutral home, neither engine repo owns it). The sampler
+#                    guards itself (one per engine+port via a lock beside the
+#                    observation file), so this spawns on EVERY verified up and
+#                    a second one exits at its door; a missing sampler is a
+#                    note on stderr, never a launch failure — the engine is
+#                    the point, the recorder is the passenger.
 #
 # API key: the server always runs with its per-port key, stored under
 # ~/Library/Application Support/Splash/api-keys/<port>. That file is the store;
@@ -505,6 +513,26 @@ if [ -n "$CTX_TOKENS" ]; then
         live="$(live_ctx)"
         [ "$live" = "$CTX_TOKENS" ] || die "context is ${live:-?} after restart (server log: $HOME/Library/Logs/splash/serve-${PORT}.log); expected $CTX_TOKENS — if tune.local next to splash-ctl pins MAX_CONTEXT, the file wins over CTX=/MAX_CONTEXT exported here: 'splash-ctl tuning' prints what this box actually starts with"
     fi
+fi
+
+# --- LM1: the observation recorder rides the engine --------------------------
+# The ruling: the sampler is local to the *-up runs — this is the spawn, and
+# the only thing on this box's splash side that spawns it. It fires on every
+# verified up, including the common no-op: the sampler guards itself (a lock
+# beside the observation file, one per engine+port), so when one is already
+# alive this spawn exits at its door — cheap, and never a duplicate writer.
+# Detached: the subshell reparents the sampler, so step 3's exec pi (or this
+# script's exit) cannot take it down; the engine outlives this script, and so
+# does the recorder that watches it. Politeness: a missing sampler is a note,
+# never a failure — the launch is about the engine.
+LM_SAMPLER="${LM_SAMPLER:-$HOME/.pi/scripts/lm-sampler}"
+if [ -x "$LM_SAMPLER" ]; then
+    LM_RECORDER_DIR="$HOME/Library/Application Support/lm-recorder"
+    mkdir -p "$LM_RECORDER_DIR"
+    ( nohup "$LM_SAMPLER" --engine splash --port "$PORT" \
+        >>"$LM_RECORDER_DIR/sampler.log" 2>&1 & )
+else
+    echo "splash-up: note — $LM_SAMPLER not found; LM1 recorder not spawned (engine unaffected)" >&2
 fi
 
 # --- 3. With arguments: exec pi on it. Without: stop at the engine. ---------
