@@ -30,6 +30,10 @@ to a number, or is declared ABSENT — and an ABSENT stays honest: the near-keys
 named with it must appear NOWHERE in that engine's recorded fixtures, so an
 engine that grows the metric fails here instead of quietly widening the gap.
 Run: python3 tel_schema.py            (report + exit 0/1; gate: tests/tel-schema.sh)
+
+TN2: to_common() is the adapter — it applies an engine's map to a LIVE surface
+dict with the same specs the validator resolves, so the read path cannot drift
+from the schema. splash-tel renders native AND common through it.
 """
 
 from __future__ import annotations
@@ -248,6 +252,30 @@ def check(engine: str, root: Path = HERE) -> list[str]:
         except LookupError as error:
             findings.append(f"{engine}.{name}: does not resolve on {config['primary']} ({error})")
     return findings
+
+
+def to_common(surface: dict, engine: str = "splash") -> dict:
+    """The TN2 adapter: an engine's live surface dict -> the common spine.
+
+    Every field of the spine is a key; the value is the map's resolution on
+    the surface, or None — "no value now": a key absent at this instant
+    (strata's live.* nulls between generations), a derivation without input
+    (kapitsa's in-flight rate when idle), or a field declared ABSENT. The
+    reason an ABSENT is absent rides the map, not the output.
+    """
+    config = ENGINES[engine]
+    common = {}
+    for name in FIELD_NAMES:
+        spec = config["map"].get(name)
+        if spec is None or "absent" in spec:
+            common[name] = None
+            continue
+        try:
+            value, _description = _resolve(surface, spec)
+        except LookupError:
+            value = None
+        common[name] = value
+    return common
 
 
 def main(argv: list[str]) -> int:

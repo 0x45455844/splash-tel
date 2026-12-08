@@ -6,6 +6,11 @@ Polls /status (and can dump /metrics) and renders a compact dashboard:
   - actual and governor memory, KV pages, TTFT/ITL percentiles
   - draft acceptance, queue/admission state, request counts
 
+The render path carries BOTH views (TN2): the native dashboard above, then the
+columnar block of the common telemetry schema (tel_schema.py's spine) — the
+adapter is tel_schema.to_common, the same map the validator pins, so the two
+can never drift.
+
 Usage:
   splash-tel                live dashboard, refresh every 1.0s (Ctrl+C quits)
   splash-tel --once         single snapshot, then exit
@@ -24,6 +29,11 @@ import sys
 import time
 import urllib.request
 from pathlib import Path
+
+# tel_schema.py ships beside this script in the repo; the symlink in
+# ~/.local/bin resolves back to it.
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import tel_schema
 
 DEFAULT_PORT = int(os.environ.get("SPLASH_PORT", "8100"))
 STOP = {"stop": False}
@@ -102,6 +112,35 @@ def prefill_line(status: dict, last: dict) -> str:
     return f"IN PROGRESS  {processed} tok (no total exposed)"
 
 
+def common_block(common: dict) -> str:
+    """The common view: the schema's field names over the adapter's values, in
+    native units. A field with no value now reads ? — the same reading the
+    native lines give a missing number."""
+    def val(name: str) -> str:
+        value = common.get(name)
+        if value is None or not isinstance(value, (int, float)) or isinstance(value, bool):
+            return "?"
+        if name.endswith("_bytes"):
+            return gb(value).strip()
+        if name.endswith("_tok_s"):
+            return f"{value:.2f} tok/s"
+        if name.endswith("_ms"):
+            return f"{value:.2f} ms"
+        return str(value)
+
+    v = {name: val(name) for name in tel_schema.FIELD_NAMES}
+    return "\n".join([
+        f"decode_tok_s {v['decode_tok_s']}  prefill_tok_s {v['prefill_tok_s']}  ttft_ms {v['ttft_ms']}",
+        f"cache_hits {v['cache_hits']}  cache_reused_tokens {v['cache_reused_tokens']} tok",
+        f"memory_current_bytes {v['memory_current_bytes']}  memory_limit_bytes {v['memory_limit_bytes']}",
+        f"queue_waiting {v['queue_waiting']}",
+        f"requests_submitted {v['requests_submitted']}  requests_completed {v['requests_completed']}"
+        f"  requests_failed {v['requests_failed']}",
+        f"decode_tokens_total {v['decode_tokens_total']} tok  drafted_tokens {v['drafted_tokens']}"
+        f"  accepted_draft_tokens {v['accepted_draft_tokens']}",
+    ])
+
+
 def render(status: dict, last: dict) -> str:
     m = status.get("metrics", {})
     mem = status.get("memory_actual", {})
@@ -142,6 +181,9 @@ def render(status: dict, last: dict) -> str:
         line("requests", f"submitted {num(req.get('submitted'))}  completed {num(req.get('completed'))}",
              f"failed {num(req.get('failed'))}  cancelled {num(req.get('cancelled'))}"),
         line("errors", f"capacity {num(m.get('capacity_failures'))}  metal {num(m.get('metal_failures'))}"),
+        "",
+        "== common schema",
+        *common_block(tel_schema.to_common(status)).splitlines(),
     ]
     return "\n".join(out)
 
