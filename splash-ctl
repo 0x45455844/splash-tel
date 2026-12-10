@@ -113,7 +113,8 @@
 #   MAX_CONTEXT      e.g. 128K
 #   PREFILL_MODE     e.g. bounded|full
 #   IDLE_RELEASE     e.g. 30m
-#   KV_FORMAT        e.g. int8|bf16
+#   KV_FORMAT        int8|bf16, default bf16 (the engine's own default is
+#                    int8; bf16 doubles KV memory but keeps full precision)
 #   REASONING_EFFORT none|minimal|low|medium|high|xhigh|max
 #   PERSISTENT_CACHE default 0; 1 keeps the SSD cache across restarts of the
 #                    SAME model (splash serve --persistent-cache) — its
@@ -237,7 +238,7 @@ MAX_MEMORY="${MAX_MEMORY:-}"
 MAX_CONTEXT="${MAX_CONTEXT:-}"
 PREFILL_MODE="${PREFILL_MODE:-}"
 IDLE_RELEASE="${IDLE_RELEASE:-}"
-KV_FORMAT="${KV_FORMAT:-}"
+KV_FORMAT="${KV_FORMAT:-bf16}"
 REASONING_EFFORT="${REASONING_EFFORT:-}"
 PERSISTENT_CACHE="${PERSISTENT_CACHE:-0}"
 MAX_CACHE_DISK="${MAX_CACHE_DISK:-}"
