@@ -1,6 +1,7 @@
-<!-- budget: ≤ 400 lines / 13 KB — read whole by whoever adopts or debugs a box: it is the
-     whole outward interface of the scripts beside it. At 207 / 12.8 KB → ok, thin (250 B of
-     headroom): the next ruling here is an eviction, not an addition. Check: ~/.pi/scripts/doc-budget -->
+<!-- budget: ≤ 400 lines / 14 KB (raised from 13 KB on dykzei's word, for the two
+     cache-knob rows) — read whole by whoever adopts or debugs a box: it is the whole
+     outward interface of the scripts beside it. At 210 / 13.8 KB → ok, thin (237 B of
+     headroom): the next ruling here is an eviction. Check: ~/.pi/scripts/doc-budget -->
 
 # splash-tel
 
@@ -111,10 +112,12 @@ that started it — manage it with `splash-ctl`, not the terminal.
 | `MAX_MEMORY` | auto | e.g. `96G` |
 | `PREFILL_MODE` | engine default | `bounded` \| `full` |
 | `IDLE_RELEASE` | engine default | e.g. `30m` |
-| `KV_FORMAT` | engine default | `int8` \| `bf16` |
+| `KV_FORMAT` | `bf16` here (engine default `int8`) | `int8` \| `bf16`; 16-bit KV is the only float option the engine has, and `int8` costs KV precision |
 | `REASONING_EFFORT` | engine default | `none`…`max` |
 | `PERSISTENT_CACHE` | 0 | `1` keeps the SSD cache across restarts of the same model; off it lives in `$TMPDIR` and macOS reaps it in 3 days. Refused with `MAX_CACHE_DISK` at zero (the engine refuses that pair), unset is fine; `0`/`1` only |
 | `MAX_CACHE_DISK` | engine `auto` (≤32G) | SSD quota for cached KV pages and states, e.g. `128G`; `0` disables. One quota covers every model, so the `auto` cap is what makes two models evict each other |
+| `CACHE_HISTORY_SPACING` | engine default (8K) | token count, from 4K up: how far apart the SSD cache writes the restore points of a conversation's earlier turns, so where a resume can pick it back up — a prompt ending between two points recomputes from the nearer one. Smaller recomputes less, writes more. Refused with `MAX_CACHE_DISK` at zero (the restore points *are* SSD cache files) |
+| `CACHE_DIR` | engine `~/Library/Caches/Splash/prefix-cache` | where `PERSISTENT_CACHE` keeps its files (`~` works). One directory is one prefix-cache namespace, so a directory of its own is how a run gets a cache nothing else shares — and the shared root's `MAX_CACHE_DISK` is what makes them evict each other. Needs `PERSISTENT_CACHE=1`; refused without it |
 | `PLE_MEMORY` | engine `auto` | RAM row cache of the PLE n-gram table of a Flash-Next GGUF, e.g. `4G`; the rest streams from the SSD |
 | `ACTIVATIONS` | engine `auto` | `auto` = 8-bit activations where the GPU doubles that (M5+); `bf16` for evaluations and bf16 parity. Not in `/status` |
 | `VERIFY_ROWS` | engine `auto` | `all` makes greedy and seeded outputs repeat run to run; `auto` is faster. Not in `/status` |
