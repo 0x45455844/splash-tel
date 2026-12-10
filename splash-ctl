@@ -139,6 +139,14 @@
 #                    ends between two points recomputes from the nearer one, so
 #                    a smaller spacing recomputes less and writes more. Needs
 #                    the SSD cache, so it is refused with MAX_CACHE_DISK=0.
+#   CACHE_DIR        where PERSISTENT_CACHE keeps its files, e.g.
+#                    ~/Library/Caches/Splash/prefix-cache (splash serve
+#                    --cache-dir; expanduser + absolute). Needs
+#                    PERSISTENT_CACHE=1, and it is refused without it here. One
+#                    directory is one prefix-cache namespace: a run of its own
+#                    is how you give an experiment a cache nobody else shares,
+#                    and the root quota (MAX_CACHE_DISK) is what makes the
+#                    shared ones evict each other. Unset = splash's default.
 #   PLE_MEMORY       RAM row cache of the PLE n-gram table of a Flash-Next
 #                    GGUF, e.g. 4G (splash serve --ple-memory); the rest of the
 #                    table streams from the SSD. Unset = engine auto: at most
@@ -216,7 +224,7 @@ LOG_DIR="$HOME/Library/Logs/splash"
 # not lose to a line in a file.
 TUNE_NAMES='SPLASH_CMD DISABLE_ANE PREFILL_BOUND_MS DECODE_SHARE
             MAX_MEMORY MAX_CONTEXT PREFILL_MODE IDLE_RELEASE KV_FORMAT REASONING_EFFORT
-            PERSISTENT_CACHE MAX_CACHE_DISK CACHE_HISTORY_SPACING
+            PERSISTENT_CACHE MAX_CACHE_DISK CACHE_HISTORY_SPACING CACHE_DIR
             PLE_MEMORY ACTIVATIONS VERIFY_ROWS'
 
 # What `tuning` prints and `up` echoes: the file-settable knobs plus the two the
@@ -253,6 +261,7 @@ REASONING_EFFORT="${REASONING_EFFORT:-}"
 PERSISTENT_CACHE="${PERSISTENT_CACHE:-0}"
 MAX_CACHE_DISK="${MAX_CACHE_DISK:-}"
 CACHE_HISTORY_SPACING="${CACHE_HISTORY_SPACING:-}"
+CACHE_DIR="${CACHE_DIR:-}"
 PLE_MEMORY="${PLE_MEMORY:-}"
 ACTIVATIONS="${ACTIVATIONS:-}"
 VERIFY_ROWS="${VERIFY_ROWS:-}"
@@ -896,6 +905,13 @@ tune_check() {
                return 1 ;;
         esac
     fi
+    # And one the other way: a cache directory is a persistent-cache directory,
+    # so naming one while the persistent cache is off names a place nothing
+    # writes to. The engine refuses the pair (measured on 1.8.0).
+    if [ -n "$CACHE_DIR" ] && [ "$PERSISTENT_CACHE" != "1" ]; then
+        echo "splash-ctl: CACHE_DIR needs PERSISTENT_CACHE=1 — without it there is no persistent cache to put in a directory of its own, and the engine refuses the pair. Set PERSISTENT_CACHE=1, or unset CACHE_DIR (got '$CACHE_DIR')." >&2
+        return 1
+    fi
     return 0
 }
 
@@ -977,7 +993,7 @@ do_up() {
     [ -n "$IDLE_RELEASE" ]     && set -- "$@" --idle-release "$IDLE_RELEASE"
     [ -n "$KV_FORMAT" ]        && set -- "$@" --kv-format "$KV_FORMAT"
     [ -n "$REASONING_EFFORT" ] && set -- "$@" --default-reasoning-effort "$REASONING_EFFORT"
-    # No engine_supports guard on these six, on purpose: the value is per-box
+    # No engine_supports guard on these seven, on purpose: the value is per-box
     # (tune.local), so a box whose engine has no such flag simply does not set
     # it — and a guard that silently dropped a value that WAS set would hide
     # exactly what the tuning section exists to make visible. An engine that
@@ -985,6 +1001,7 @@ do_up() {
     [ "$PERSISTENT_CACHE" = "1" ] && set -- "$@" --persistent-cache
     [ -n "$MAX_CACHE_DISK" ] && set -- "$@" --max-cache-disk "$MAX_CACHE_DISK"
     [ -n "$CACHE_HISTORY_SPACING" ] && set -- "$@" --cache-history-spacing "$CACHE_HISTORY_SPACING"
+    [ -n "$CACHE_DIR" ] && set -- "$@" --cache-dir "$CACHE_DIR"
     [ -n "$PLE_MEMORY" ]     && set -- "$@" --ple-memory "$PLE_MEMORY"
     [ -n "$ACTIVATIONS" ]    && set -- "$@" --activations "$ACTIVATIONS"
     [ -n "$VERIFY_ROWS" ]    && set -- "$@" --verify-rows "$VERIFY_ROWS"
