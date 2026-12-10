@@ -130,6 +130,15 @@
 #                    Unset = engine auto: a quarter of the volume's free space,
 #                    at most 32G — and ONE quota covers every model, so 32G is
 #                    what makes two models evict each other.
+#   CACHE_HISTORY_SPACING
+#                    a token count, e.g. 4K or 8K (splash serve
+#                    --cache-history-spacing): how far apart the SSD cache
+#                    writes the restore points of a conversation's earlier
+#                    turns, from 4K up (splash's default 8K). Where a resume
+#                    can pick a conversation back up: a return to a prompt that
+#                    ends between two points recomputes from the nearer one, so
+#                    a smaller spacing recomputes less and writes more. Needs
+#                    the SSD cache, so it is refused with MAX_CACHE_DISK=0.
 #   PLE_MEMORY       RAM row cache of the PLE n-gram table of a Flash-Next
 #                    GGUF, e.g. 4G (splash serve --ple-memory); the rest of the
 #                    table streams from the SSD. Unset = engine auto: at most
@@ -207,7 +216,8 @@ LOG_DIR="$HOME/Library/Logs/splash"
 # not lose to a line in a file.
 TUNE_NAMES='SPLASH_CMD DISABLE_ANE PREFILL_BOUND_MS DECODE_SHARE
             MAX_MEMORY MAX_CONTEXT PREFILL_MODE IDLE_RELEASE KV_FORMAT REASONING_EFFORT
-            PERSISTENT_CACHE MAX_CACHE_DISK PLE_MEMORY ACTIVATIONS VERIFY_ROWS'
+            PERSISTENT_CACHE MAX_CACHE_DISK CACHE_HISTORY_SPACING
+            PLE_MEMORY ACTIVATIONS VERIFY_ROWS'
 
 # What `tuning` prints and `up` echoes: the file-settable knobs plus the two the
 # environment alone decides. A record of a start should name the bind address too,
@@ -242,6 +252,7 @@ KV_FORMAT="${KV_FORMAT:-bf16}"
 REASONING_EFFORT="${REASONING_EFFORT:-}"
 PERSISTENT_CACHE="${PERSISTENT_CACHE:-0}"
 MAX_CACHE_DISK="${MAX_CACHE_DISK:-}"
+CACHE_HISTORY_SPACING="${CACHE_HISTORY_SPACING:-}"
 PLE_MEMORY="${PLE_MEMORY:-}"
 ACTIVATIONS="${ACTIVATIONS:-}"
 VERIFY_ROWS="${VERIFY_ROWS:-}"
@@ -875,6 +886,16 @@ tune_check() {
                return 1 ;;
         esac
     fi
+    # The same pair, one knob over: the restore points ARE SSD cache files, so
+    # asking for denser ones while the SSD cache is off is a contradiction the
+    # engine refuses at startup (measured on 1.8.0).
+    if [ -n "$CACHE_HISTORY_SPACING" ] && [ -n "$MAX_CACHE_DISK" ]; then
+        case $(printf '%s' "$MAX_CACHE_DISK" | tr -cd '0-9') in
+            *[1-9]*) ;;
+            *) echo "splash-ctl: CACHE_HISTORY_SPACING needs a non-zero MAX_CACHE_DISK — zero disables the SSD cache whose restore points it spaces, and the engine refuses the pair. Unset CACHE_HISTORY_SPACING, or unset MAX_CACHE_DISK to let the engine pick (got '$MAX_CACHE_DISK')." >&2
+               return 1 ;;
+        esac
+    fi
     return 0
 }
 
@@ -956,13 +977,14 @@ do_up() {
     [ -n "$IDLE_RELEASE" ]     && set -- "$@" --idle-release "$IDLE_RELEASE"
     [ -n "$KV_FORMAT" ]        && set -- "$@" --kv-format "$KV_FORMAT"
     [ -n "$REASONING_EFFORT" ] && set -- "$@" --default-reasoning-effort "$REASONING_EFFORT"
-    # No engine_supports guard on these five, on purpose: the value is per-box
+    # No engine_supports guard on these six, on purpose: the value is per-box
     # (tune.local), so a box whose engine has no such flag simply does not set
     # it — and a guard that silently dropped a value that WAS set would hide
     # exactly what the tuning section exists to make visible. An engine that
     # cannot parse the flag fails at startup and `up` reports the death.
     [ "$PERSISTENT_CACHE" = "1" ] && set -- "$@" --persistent-cache
     [ -n "$MAX_CACHE_DISK" ] && set -- "$@" --max-cache-disk "$MAX_CACHE_DISK"
+    [ -n "$CACHE_HISTORY_SPACING" ] && set -- "$@" --cache-history-spacing "$CACHE_HISTORY_SPACING"
     [ -n "$PLE_MEMORY" ]     && set -- "$@" --ple-memory "$PLE_MEMORY"
     [ -n "$ACTIVATIONS" ]    && set -- "$@" --activations "$ACTIVATIONS"
     [ -n "$VERIFY_ROWS" ]    && set -- "$@" --verify-rows "$VERIFY_ROWS"

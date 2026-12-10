@@ -9,8 +9,10 @@
 # downstream differs from off — so the value is pinned to 0|1 before the start.
 # It also pins the pair the engine refuses (--persistent-cache with
 # --max-cache-disk 0: a cache meant to outlive the restart needs a quota to
-# live in) and the deliberate ABSENCE of an engine_supports guard on these
-# five: a box whose engine has no such flag does not set the value, and a
+# live in; and --cache-history-spacing with the same zero, since the restore
+# points it spaces ARE SSD cache files) and the deliberate ABSENCE of an
+# engine_supports guard on these
+# six: a box whose engine has no such flag does not set the value, and a
 # guard would drop a value that WAS set without saying so.
 #
 # Run it after touching the tuning defaults / tune_check / do_up's argv:
@@ -54,13 +56,13 @@ mkdir -p "$t/home" "$t/bin"
 
 # fake engine: help screen on `serve --help`, else record argv and die (so `up`
 # reports the death instead of waiting for /ready forever).
-# `fake-modern` lists the five flags in its help; `fake-bare` lists none of
+# `fake-modern` lists the six flags in its help; `fake-bare` lists none of
 # them, which is how a box with an older engine looks.
 cat >"$t/bin/fake-modern" <<EOF
 #!/bin/sh
 if [ "\$2" = --help ]; then
     echo "usage: fake serve [--model M] [--host H] [--persistent-cache] [--max-cache-disk S]"
-    echo "                   [--ple-memory S] [--activations A] [--verify-rows R]"
+    echo "                   [--cache-history-spacing N] [--ple-memory S] [--activations A] [--verify-rows R]"
     exit 0
 fi
 printf '%s\n' "\$@" >>"$t/argv"
@@ -84,13 +86,14 @@ chmod +x "$t/bin/fake-modern" "$t/bin/fake-bare" "$t/bin/splash-webui" "$t/bin/s
 # = it never started), leave the stderr of that run in $t/err and its EXIT CODE
 # in $t/rc (an assertion on "the engine never started" passes for a script that
 # refused and exited 0, which is exactly what a caller's `&&` would walk past).
-# The five knobs are blanked FIRST so a value left in the developer's own shell
+# The six knobs are blanked FIRST so a value left in the developer's own shell
 # cannot impersonate the fixture; the caller's assignments come after and win.
 mkargs() {
     rm -f "$t/argv" "$t/err" "$t/rc"
     ( cd "$t" && export HOME="$t/home" PATH="$t/bin:$PATH"
       env SPLASH_CMD="$1" MODEL=owner/model \
-          PERSISTENT_CACHE= MAX_CACHE_DISK= PLE_MEMORY= ACTIVATIONS= VERIFY_ROWS= \
+          PERSISTENT_CACHE= MAX_CACHE_DISK= CACHE_HISTORY_SPACING= \
+          PLE_MEMORY= ACTIVATIONS= VERIFY_ROWS= \
           $2 sh "$ctl_run" up "$PORT" >"$t/out" 2>"$t/err"
       echo "$?" >"$t/rc" )
     [ -f "$t/argv" ] && tr '\n' '|' <"$t/argv"
@@ -136,7 +139,7 @@ pair() { case "|$1|" in *"|$2|$3|"*) return 0 ;; esac; return 1; }
 
 echo "== unset knobs pass nothing (the engine default stands) =="
 a=$(mkargs fake-modern "")
-for f in --persistent-cache --max-cache-disk --ple-memory --activations --verify-rows; do
+for f in --persistent-cache --max-cache-disk --cache-history-spacing --ple-memory --activations --verify-rows; do
     has "$a" "$f" && bad "unset knob leaked $f into argv: $a" || ok "unset: no $f"
 done
 has "$a" "--model" && has "$a" "owner/model" || bad "baseline argv lost --model: $a"
@@ -148,6 +151,8 @@ a=$(mkargs fake-modern "PERSISTENT_CACHE=0")
 has "$a" "--persistent-cache" && bad "PERSISTENT_CACHE=0 passed the flag: $a" || ok "PERSISTENT_CACHE=0 passes nothing"
 a=$(mkargs fake-modern "MAX_CACHE_DISK=128G")
 pair "$a" --max-cache-disk 128G && ok "MAX_CACHE_DISK reaches the engine whole" || bad "argv: $a"
+a=$(mkargs fake-modern "CACHE_HISTORY_SPACING=4K")
+pair "$a" --cache-history-spacing 4K && ok "CACHE_HISTORY_SPACING reaches the engine whole" || bad "argv: $a"
 a=$(mkargs fake-modern "PLE_MEMORY=4G")
 pair "$a" --ple-memory 4G && ok "PLE_MEMORY reaches the engine whole" || bad "argv: $a"
 a=$(mkargs fake-modern "ACTIVATIONS=bf16")
@@ -179,6 +184,18 @@ pair "$a" --max-cache-disk 128G && has "$a" "--persistent-cache" \
     && ok "a real quota is NOT caught by the widened check" || bad "over-broad refusal: $a"
 a=$(mkargs fake-modern "PERSISTENT_CACHE=0 MAX_CACHE_DISK=0")
 pair "$a" --max-cache-disk 0 && ok "MAX_CACHE_DISK=0 alone is still the engine's to honour" || bad "argv: $a"
+# the spacing knob spaces files that only exist when the SSD cache does
+a=$(mkargs fake-modern "CACHE_HISTORY_SPACING=4K MAX_CACHE_DISK=0")
+[ -z "$a" ] && ok "denser restore points + zero quota never reach the engine" || bad "started the refused pair: $a"
+refused "the spacing pair"
+grep -q "CACHE_HISTORY_SPACING needs a non-zero MAX_CACHE_DISK" "$t/err" \
+    && ok "and the refusal names the knob to change" || bad "message: $(cat "$t/err")"
+a=$(mkargs fake-modern "CACHE_HISTORY_SPACING=4K MAX_CACHE_DISK=128G")
+pair "$a" --cache-history-spacing 4K && pair "$a" --max-cache-disk 128G \
+    && ok "a real quota with a spacing is NOT caught by that check" || bad "over-broad refusal: $a"
+a=$(mkargs fake-modern "CACHE_HISTORY_SPACING=4K")
+pair "$a" --cache-history-spacing 4K \
+    && ok "spacing with an auto quota (unset MAX_CACHE_DISK) is the engine's to honour" || bad "argv: $a"
 
 echo "== no capability guard: an older engine is TOLD, not quietly trimmed =="
 a=$(mkargs fake-bare "PLE_MEMORY=4G")
@@ -406,7 +423,7 @@ kill "$ready_pid" 2>/dev/null; wait "$ready_pid" 2>/dev/null; ready_pid=''; rm -
 echo "== syntax and help =="
 sh -n "$ctl" && ok "sh -n splash-ctl" || bad "splash-ctl syntax"
 ( export HOME="$t/home"; sh "$ctl_run" help 2>/dev/null ) >"$t/help"
-for v in PERSISTENT_CACHE MAX_CACHE_DISK PLE_MEMORY ACTIVATIONS VERIFY_ROWS; do
+for v in PERSISTENT_CACHE MAX_CACHE_DISK CACHE_HISTORY_SPACING PLE_MEMORY ACTIVATIONS VERIFY_ROWS; do
     grep -q "$v" "$t/help" && ok "help lists $v" || bad "help does not list $v"
 done
 grep -q "tune.local" "$t/help" && ok "help names the per-box value file" || bad "help: no tune.local section"
