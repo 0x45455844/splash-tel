@@ -1,6 +1,6 @@
-<!-- budget: ≤ 80 lines / 4.9 KB — the cache's whole outward behavior, read whole by whoever
+<!-- budget: ≤ 81 lines / 4.9 KB — the cache's whole outward behavior, read whole by whoever
      debugs a cold resume or adopts a box. Cap is dykzei's: 10% above the 73-line / 4.4 KB
-     factual body at landing; the banner lives in that headroom. At 78 / 4.8 KB → ok.
+     factual body at landing; lines 80 -> 81 on his word. At 79 / 4.9 KB → ok.
      Check: ~/.pi/scripts/doc-budget -->
 
 # Splash persistent cache — the behavior behind the knobs
@@ -49,8 +49,9 @@ re-derivation.
    generation, after a stop/restart the lookup occasionally misses what the stop
    delivered (the recurrent state at the resume point is gone while its KV survives).
    No deep mid-uptime lookup miss appeared in 23 days without a client change or a
-   restart. Parked on the owner's ruling: upstream PR when, not today; no local fork
-   (pi-home `94ea0c0`); trace in pi-home git `abf61cd`.
+   restart. First measured miss: a restart-resume re-prefilled 281K (109.2s TTFT);
+   the next swap hit. Parked on the owner's ruling: upstream PR when, not today; no
+   local fork (pi-home `94ea0c0`); trace in pi-home git `abf61cd`.
 
 **Ruled out — do not re-derive** (same 23 days of logs):
 
