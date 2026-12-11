@@ -1,7 +1,7 @@
-<!-- budget: ≤ 400 lines / 14 KB (raised from 13 KB on dykzei's word, for the two
-     cache-knob rows) — read whole by whoever adopts or debugs a box: it is the whole
-     outward interface of the scripts beside it. At 212 / 13.9 KB → ok, thinner (62 B of
-     headroom): the next ruling here is an eviction. Check: ~/.pi/scripts/doc-budget -->
+<!-- budget: ≤ 400 lines / 15 KB (raised 14 → 15 KB on dykzei's word, for the
+     pull_qwen4.py bullet) — read whole by whoever adopts or debugs a box: it is the
+     whole outward interface of the scripts beside it. At 214 / 14.0 KB → ok, 1001 B of
+     headroom. Check: ~/.pi/scripts/doc-budget -->
 
 # splash-tel
 
@@ -208,5 +208,7 @@ from a local probe.
   `--key-file` keep that from colliding with this box's own page and key
 - `splash-mirror` — start/stop/status for those mirrors, by name, over a
   `mirrors.txt` of names and a `api-keys/<name>-<port>` key convention
+- `pull_qwen4.py` — resumable, sha256-verified HF quant pull into the cache
+  splash reads (`--list`, `--repo`); stdlib only
 - `migrate-splash-home.sh` — one-off, superseded by `setup.sh`: moved the
   splash-m1 program tree to `~/.tools/splash`
