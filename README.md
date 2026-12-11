@@ -1,6 +1,6 @@
 <!-- budget: ≤ 400 lines / 14 KB (raised from 13 KB on dykzei's word, for the two
      cache-knob rows) — read whole by whoever adopts or debugs a box: it is the whole
-     outward interface of the scripts beside it. At 210 / 13.8 KB → ok, thin (237 B of
+     outward interface of the scripts beside it. At 212 / 13.9 KB → ok, thinner (62 B of
      headroom): the next ruling here is an eviction. Check: ~/.pi/scripts/doc-budget -->
 
 # splash-tel
@@ -195,6 +195,8 @@ from a local probe.
 
 ## Repo contents
 
+- `cache.md` — the persistent cache's behavior: identity generations, orphans, the
+  three mid-session colds, the ruled-out list — read before debugging any cold resume
 - `setup.sh` — one-shot install / update (engine + scripts) for a fresh Mac
 - `splash-ctl` — server control: up / model / status / stop / restart / logs / key
 - `splash-up` — the everyday launcher: server + models.json; execs pi only when
