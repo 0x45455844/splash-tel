@@ -75,5 +75,5 @@ re-derivation.
 - Cache compatibility or migration across engine versions and KV formats — or an
   orphan-GC that spares the most recent generations.
 - The over-committed root as a standing deletion machine.
-- Local answer in flight: a `splash-ctl hygiene` command that names and removes dead
-  generations (spec: pi-home `agent/spikes`, row C4).
+- Local answer landed: `splash-ctl hygiene` — names generations (HELD/KEEP/DEAD/
+  CANDIDATE) from lsof + serve logs; `--apply`/`--delete <hash>` reclaim, logged.
