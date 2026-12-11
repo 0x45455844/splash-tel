@@ -1264,7 +1264,7 @@ do_hygiene() {
         mkdir -p "$LOG_DIR" 2>/dev/null
         rm -rf "$hy_del_dir" || {
             echo "splash-ctl: could not remove $hy_del_dir" >&2; return 1; }
-        printf '%s CANDIDATE %s %s %sKiB lsof=clear human-deleted\n' \
+        printf '%s NAMED %s %s %sKiB lsof=clear human-deleted\n' \
             "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$hy_del" "$hy_del_model" \
             "$hy_del_kib" >>"$hy_logf"
         echo "deleted $hy_del_dir ($hy_del_model) -> $hy_logf"

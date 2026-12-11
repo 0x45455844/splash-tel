@@ -14,7 +14,7 @@
 # models.local), DEAD (model installed nowhere), CANDIDATE (older sibling /
 # unattributed / newer sibling reaped), SKIP (non-hex name), the headroom
 # arithmetic, dry-run deleting nothing, --apply deleting DEAD only, the
-# deletion log, --delete <hash> (named CANDIDATE reclaimed + logged;
+# deletion log, --delete <hash> (named CANDIDATE or KEEP reclaimed + logged;
 # HELD / non-hex / missing refused), and the argument / missing-root
 # refusals.
 #
@@ -173,7 +173,7 @@ out3=$(run_ctl hygiene --apply 2>&1)
 echo "$out3" | grep -q "nothing dead" && ok "second --apply: nothing dead" || bad "second apply noisy"
 echo "$out3" | grep -qE "^DEAD" && bad "second apply still reports a DEAD"
 
-# --- human-deleted CANDIDATE: named, logged, HELD refused ----------------------
+# --- human-deleted: named, logged; KEEP reclaimed, HELD refused ---------------
 # B survived every section above: CANDIDATE is never deleted by --apply.
 out4=$(run_ctl hygiene --delete "$HB" 2>&1); rc4=$?
 [ $rc4 -eq 0 ] && ok "--delete exits 0" || bad "--delete rc=$rc4"
@@ -187,13 +187,21 @@ for h in $HA $HC $HE $HF $HH; do
     [ -d "$t/root/$h" ] || { still=0; bad "--delete touched $h"; }
 done
 [ $still -eq 1 ] && ok "--delete touched only the named generation"
-grep -q "CANDIDATE $HB" "$t/home/Library/Logs/splash/hygiene.log" \
-    && ok "deletion log carries the human row" || bad "human row missing"
+grep -q "NAMED $HB" "$t/home/Library/Logs/splash/hygiene.log" \
+    && ok "deletion log carries the human row (NAMED)" || bad "human row missing"
 grep -q "human-deleted" "$t/home/Library/Logs/splash/hygiene.log" \
     && ok "row is marked human-deleted" || bad "no human marker"
 
-touch_held=$(run_ctl hygiene --delete "$HA" 2>&1); rc5=$?
-[ $rc5 -eq 1 ] && ok "--delete refuses a HELD generation" || bad "--delete touched a HELD!"
+# The broader contract (R1-F1): --delete reclaims a KEEP generation when a
+# human names it — the row must not claim a verdict the deletion didn't use.
+out5=$(run_ctl hygiene --delete "$HC" 2>&1); rc5=$?
+[ $rc5 -eq 0 ] && ok "--delete reclaims a KEEP generation when named" || bad "--delete on KEEP rc=$rc5"
+[ ! -d "$t/root/$HC" ] && ok "KEEP C removed when named" || bad "C survived"
+grep -q "NAMED $HC" "$t/home/Library/Logs/splash/hygiene.log" \
+    && ok "KEEP deletion logs NAMED" || bad "KEEP row mislabeled"
+
+touch_held=$(run_ctl hygiene --delete "$HA" 2>&1); rc6=$?
+[ $rc6 -eq 1 ] && ok "--delete refuses a HELD generation" || bad "--delete touched a HELD!"
 [ -d "$t/root/$HA" ] && ok "HELD survives the refusal" || bad "HELD gone"
 echo "$touch_held" | grep -qi "held" && ok "refusal says why (held)" || bad "refusal silent on why"
 
