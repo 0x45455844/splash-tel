@@ -48,6 +48,19 @@
 #   splash-ctl webui   [PORT]   webui status: listening? pid? server state?
 #   splash-ctl webui stop [PORT]  stop the webui (the page dies; the next
 #                               up relaunches it)
+#   splash-ctl hygiene [--apply]  name every prefix-cache generation (HELD /
+#                               KEEP / DEAD / CANDIDATE) from lsof and the
+#                               serve logs — the engine's directory hash is
+#                               closed, so nothing is computed, only observed.
+#                               Dry-run by default; --apply deletes DEAD only
+#                               (its model installed nowhere), each after an
+#                               lsof re-check, logging every deletion to
+#                               ~/Library/Logs/splash/hygiene.log. CANDIDATE
+#                               is a human call and is never deleted —
+#                               --delete <hash> is how that call lands: it
+#                               reclaims one NAMED generation (HELD refused by
+#                               the same lsof re-check) and logs it
+#                               human-deleted.
 #
 # PORT defaults to $SPLASH_PORT, then 8100 — same as splash-up and splash-tel.
 #
@@ -362,9 +375,10 @@ case "$cmd" in
     -h|--help|help) usage ;;
 esac
 
-if [ "$cmd" != webui ] && [ "$cmd" != key ]; then
-    # webui takes a subcommand plus an optional PORT, and key takes an optional
-    # --show before the PORT, so both parse their own args
+if [ "$cmd" != webui ] && [ "$cmd" != key ] && [ "$cmd" != hygiene ]; then
+    # webui takes a subcommand plus an optional PORT, key takes an optional
+    # --show before the PORT, and hygiene takes only --apply: all three parse
+    # their own args
     [ $# -le 1 ] || { echo "splash-ctl: $cmd takes at most a PORT" >&2; exit 1; }
     [ $# -eq 1 ] && PORT=$1
 fi
@@ -1119,6 +1133,252 @@ do_tuning() {
     return 0
 }
 
+do_hygiene() {
+    # splash-ctl hygiene [--apply] — name the prefix-cache generations and
+    # reclaim the dead ones. Verdicts come from observation only: the engine's
+    # directory hash is closed, so nothing here computes an identity, and the
+    # serve log does not carry engine version or KV format per run.
+    #   HELD       an engine has a file open under it (lsof) — never touched
+    #   KEEP       the newest generation its model reached, per the serve logs
+    #   DEAD       its model is installed nowhere (no models/ dir, no entry in
+    #              models.local) — the only verdict --apply deletes
+    #   CANDIDATE  an older sibling, a reaped newer generation, or a directory
+    #              no log ever named — a human decides; --apply never deletes it
+    hy_apply=0; hy_del=""; hy_need=0
+    for hy_a in "$@"; do
+        if [ "$hy_need" = 1 ]; then
+            hy_need=0
+            case "$hy_a" in
+                -*) echo "splash-ctl: --delete needs a generation hash" >&2; return 1 ;;
+                *)  hy_del="$hy_a" ;;
+            esac
+            continue
+        fi
+        case "$hy_a" in
+            --apply) hy_apply=1 ;;
+            --delete) hy_need=1 ;;
+            *) echo "splash-ctl: hygiene takes --apply and/or --delete <hash> (got '$hy_a')" >&2
+               echo "usage: splash-ctl hygiene [--apply] [--delete <hash>]" >&2
+               return 1 ;;
+        esac
+    done
+    [ "$hy_need" = 0 ] || { echo "splash-ctl: --delete needs a generation hash" >&2; return 1; }
+
+    hy_root="${CACHE_DIR:-$HOME/Library/Caches/Splash/prefix-cache}"
+    if [ ! -d "$hy_root" ]; then
+        echo "hygiene: no cache root at $hy_root — nothing to name"
+        return 0
+    fi
+    command -v lsof >/dev/null 2>&1 || {
+        echo "splash-ctl: hygiene needs lsof to decide HELD; none on PATH" >&2
+        return 1
+    }
+
+    # Attribution, serve-log only: one awk pass over every serve log, oldest
+    # file first so NR ranks mentions across files. A Loading line names the
+    # model; the SSD-cache line names the generation and its page/state
+    # fingerprint (inferred identity fuel, stated as such in the report).
+    hy_logs=""
+    if [ -d "$LOG_DIR" ]; then
+        for hy_f in $(ls -tr "$LOG_DIR"/serve-*.log 2>/dev/null); do
+            case "$hy_f" in *webui*) continue ;; esac
+            hy_logs="$hy_logs $hy_f"
+        done
+    fi
+    hy_attr=""
+    if [ -n "$hy_logs" ]; then
+        hy_attr=$(awk '
+            /Loading/ { for (i = 1; i <= NF; i++)
+                            if ($i == "Loading") { hy_model = $(i + 2); break } }
+            /prefix-cache\// {
+                if (match($0, /prefix-cache\/[0-9a-f]+/)) {
+                    hy_h = substr($0, RSTART + 13, RLENGTH - 13)
+                    if (!(hy_h in hy_first)) hy_first[hy_h] = NR
+                    hy_lastnr[hy_h] = NR
+                    hy_lastref[hy_h] = FILENAME ":" FNR
+                    if (!(hy_h in hy_mdl) && hy_model != "") hy_mdl[hy_h] = hy_model
+                    if (match($0, /KV pages of [0-9]+ KiB and states of [0-9]+ MiB/))
+                        hy_fp[hy_h] = substr($0, RSTART, RLENGTH)
+                }
+            }
+            END { for (hy_h in hy_first)
+                      printf "%s %s %d %s %s\n", hy_h,
+                             (hy_h in hy_mdl ? hy_mdl[hy_h] : "-"),
+                             hy_lastnr[hy_h], hy_lastref[hy_h], hy_fp[hy_h] }
+        ' $hy_logs)
+    fi
+    hy_attr_n=$(printf '%s\n' "$hy_attr" | grep -c .)
+
+    # HELD: who has a file open under the root right now. Root-relative parse:
+    # lsof's NAME is stripped of the root prefix (logical or physical, so a
+    # symlinked root still matches) and the first path component is the
+    # generation iff it is hex — a custom CACHE_DIR name needs no "prefix-cache"
+    # in it for this to see a holder.
+    hy_root_real=$(CDPATH= cd -- "$hy_root" 2>/dev/null && pwd -P)
+    hy_held=$(lsof -Fpcn +D "$hy_root" 2>/dev/null | awk -v r1="$hy_root" -v r2="$hy_root_real" '
+        /^p/ { hy_pid = substr($0, 2) }
+        /^c/ { hy_cmd = substr($0, 2) }
+        /^n/ { hy_n = substr($0, 2); hy_rel = ""
+               if (index(hy_n, r1 "/") == 1) hy_rel = substr(hy_n, length(r1) + 2)
+               else if (r2 != "" && index(hy_n, r2 "/") == 1) hy_rel = substr(hy_n, length(r2) + 2)
+               if (hy_rel != "") { split(hy_rel, hy_parts, "/")
+                   if (hy_parts[1] ~ /^[0-9a-f]+$/) print hy_parts[1], hy_pid, hy_cmd } }
+        ' | sort -u)
+
+    hy_models="$HOME/Library/Application Support/Splash/models"
+    hy_quota=""
+    [ -n "$MAX_CACHE_DISK" ] && hy_quota=$(printf '%s' "$MAX_CACHE_DISK" | tr -cd '0-9')
+
+    hy_model_installed() {
+        [ -d "$hy_models/$1" ] && return 0
+        if [ -n "${MODEL_LOCAL:-}" ] && [ -f "${MODEL_LOCAL:-}" ]; then
+            awk -v m="$1" '$1 == m { found = 1 } END { exit !found }' \
+                "$MODEL_LOCAL" && return 0
+        fi
+        return 1
+    }
+
+    hy_n_held=0; hy_n_keep=0; hy_n_cand=0; hy_n_dead=0
+    hy_seen=0; hy_would=""; hy_deleted=""
+
+    # The human route: --delete <hash> reclaims ONE named generation — the
+    # CANDIDATE a human has decided. Same lsof re-check as --apply refuses a
+    # HELD generation; the log row is marked human-deleted so the ledger of
+    # reclamations stays complete (the fiction this command exists to kill is
+    # deletions with no names and no log, and a bare rm would recreate it).
+    if [ -n "$hy_del" ]; then
+        case "$hy_del" in
+            *[!0-9a-f]*)
+                echo "splash-ctl: '$hy_del' is not a generation hash" >&2; return 1 ;;
+        esac
+        hy_del_dir="$hy_root/$hy_del"
+        [ -d "$hy_del_dir" ] || {
+            echo "splash-ctl: no generation $hy_del under $hy_root" >&2; return 1; }
+        if lsof -Fpcn +D "$hy_del_dir" 2>/dev/null | grep -q .; then
+            echo "splash-ctl: $hy_del is HELD right now — refusing (lsof)" >&2
+            return 1
+        fi
+        hy_del_model=$(printf '%s\n' "$hy_attr" | awk -v h="$hy_del" '$1 == h {print $2; exit}')
+        hy_del_kib=$(du -sk "$hy_del_dir" 2>/dev/null | awk '{print $1}')
+        hy_logf="$LOG_DIR/hygiene.log"
+        mkdir -p "$LOG_DIR" 2>/dev/null
+        rm -rf "$hy_del_dir" || {
+            echo "splash-ctl: could not remove $hy_del_dir" >&2; return 1; }
+        printf '%s CANDIDATE %s %s %sKiB lsof=clear human-deleted\n' \
+            "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$hy_del" "$hy_del_model" \
+            "$hy_del_kib" >>"$hy_logf"
+        echo "deleted $hy_del_dir ($hy_del_model) -> $hy_logf"
+        hy_deleted="$hy_del_dir"
+    fi
+
+    for hy_d in "$hy_root"/*/; do
+        [ -d "$hy_d" ] || continue
+        hy_h=$(basename "$hy_d")
+        case "$hy_h" in
+            *[!0-9a-f]*)
+                printf '%-10s %s\n' "SKIP" "$hy_h (name is not a hex generation dir)"
+                continue ;;
+        esac
+        hy_size_kib=$(du -sk "$hy_d" 2>/dev/null | awk '{print $1}')
+        hy_size=$(awk -v k="$hy_size_kib" 'BEGIN {
+            if (k >= 1048576) printf "%dG", k / 1048576
+            else printf "%dM", (k + 1023) / 1024 }')
+        hy_line=$(printf '%s\n' "$hy_attr" | awk -v h="$hy_h" '$1 == h')
+        [ -n "$hy_line" ] && hy_seen=$((hy_seen + 1))
+        hy_model=$(printf '%s' "$hy_line" | awk '{print $2}')
+        hy_ref=$(printf '%s' "$hy_line" | awk '{print $4}')
+        hy_fp=$(printf '%s' "$hy_line" | cut -d' ' -f5-)
+        hy_pid_cmd=$(printf '%s\n' "$hy_held" | awk -v h="$hy_h" \
+            '$1 == h {print "pid " $2 " (" $3 ")"; exit}')
+
+        if [ -n "$hy_pid_cmd" ]; then
+            hy_v=HELD; hy_n_held=$((hy_n_held + 1)); hy_note="$hy_pid_cmd"
+        elif [ -z "$hy_line" ]; then
+            hy_v=CANDIDATE; hy_n_cand=$((hy_n_cand + 1))
+            hy_note="no serve log ever named it"
+        elif [ "$hy_model" = "-" ]; then
+            hy_v=CANDIDATE; hy_n_cand=$((hy_n_cand + 1))
+            hy_note="named in a log but no Loading line gave its model"
+        elif ! hy_model_installed "$hy_model"; then
+            hy_v=DEAD; hy_n_dead=$((hy_n_dead + 1))
+            hy_note="model $hy_model is installed nowhere"
+        else
+            hy_latest=$(printf '%s\n' "$hy_attr" | awk -v m="$hy_model" \
+                '$2 == m && $3 + 0 > best { best = $3 + 0; h = $1 }
+                 END { print h }')
+            if [ -n "$hy_latest" ] && [ "$hy_latest" = "$hy_h" ]; then
+                hy_v=KEEP; hy_n_keep=$((hy_n_keep + 1))
+                hy_note="newest generation its model reached"
+            else
+                hy_v=CANDIDATE; hy_n_cand=$((hy_n_cand + 1))
+                hy_short=$(printf '%s' "$hy_latest" | cut -c1-8)
+                if [ -z "$hy_latest" ]; then
+                    hy_note="attribution gap: no last-seen generation found"
+                elif [ -d "$hy_root/$hy_latest" ]; then
+                    hy_note="newer sibling $hy_short is the model's last-seen generation"
+                else
+                    hy_note="last-seen sibling $hy_short is gone (reaped?)"
+                fi
+            fi
+        fi
+
+        printf '%-10s %s %4s %-46s %-42s %s  %s\n' \
+            "$hy_v" "$hy_h" "$hy_size" "$hy_model" "$hy_fp" "$hy_ref" "$hy_note"
+
+        if [ "$hy_v" = DEAD ]; then
+            if [ "$hy_apply" -eq 1 ]; then
+                # Re-check at apply time: a generation can be picked up between
+                # the report and the delete.
+                if lsof -Fpcn +D "$hy_d" 2>/dev/null | grep -q .; then
+                    echo "           DEAD but held at apply time — skipped"
+                else
+                    rm -rf "$hy_d" || {
+                        echo "           could not remove $hy_d" >&2; continue; }
+                    hy_logf="$LOG_DIR/hygiene.log"
+                    mkdir -p "$LOG_DIR" 2>/dev/null
+                    printf '%s DEAD %s %s %sKiB lsof=clear\n' \
+                        "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$hy_h" "$hy_model" \
+                        "$hy_size_kib" >>"$hy_logf"
+                    hy_deleted="$hy_deleted $hy_d"
+                    echo "           deleted ($hy_logf)"
+                fi
+            else
+                hy_would="$hy_would $hy_d"
+            fi
+        fi
+    done
+
+    # Headroom: what the quota covers and what is left. The engine's own
+    # "beside X GiB of other caches" accounting is not quoted — du + quota is.
+    # Measured AFTER every deletion path has run, so a --delete / --apply run
+    # reports the root as it now is, not as it was when the command opened.
+    hy_used_kib=$(du -sk "$hy_root" 2>/dev/null | awk '{print $1}')
+    hy_used_gib=$(awk -v k="$hy_used_kib" 'BEGIN { printf "%.1f", k / 1048576 }')
+    if [ -n "$hy_quota" ]; then
+        hy_free=$(awk -v q="$hy_quota" -v u="$hy_used_gib" \
+            'BEGIN { printf "%.1f", q - u }')
+        hy_head="quota ${hy_quota}G  used ${hy_used_gib}G  free ${hy_free}G"
+        awk -v f="$hy_free" 'BEGIN { exit !(f + 0 < 0) }' &&
+            hy_head="$hy_head  OVER-COMMITTED (the engine bulk-deletes orphans to fit)"
+    else
+        hy_head="quota unset (engine default)  used ${hy_used_gib}G"
+    fi
+    hy_vol=$(df -k "$hy_root" 2>/dev/null | awk 'NR == 2 { printf "%dG", $4 / 1048576 }')
+    echo "headroom  $hy_head  volume ${hy_vol} free"
+    echo "context   $hy_attr_n generations named in the serve logs; $((hy_attr_n - hy_seen)) no longer on disk"
+    echo "attribution: serve-log only — engine version and KV format per run are not logged; the fingerprint is inferred, the directory hash is closed"
+    if [ "$hy_n_dead" -gt 0 ] && [ "$hy_apply" -eq 0 ]; then
+        echo "dry-run: would delete:$hy_would — rerun with --apply"
+    fi
+    if [ -n "$hy_deleted" ]; then
+        echo "reclaimed:$hy_deleted"
+    elif [ "$hy_apply" -eq 1 ]; then
+        echo "nothing dead — nothing to reclaim"
+    fi
+    echo "summary   HELD $hy_n_held  KEEP $hy_n_keep  CANDIDATE $hy_n_cand  DEAD $hy_n_dead"
+    return 0
+}
+
 do_status() {
     pid=$(find_pid) || {
         echo "port :$PORT  not running (no listener, no live pid file)"
@@ -1432,5 +1692,6 @@ case "$cmd" in
     # needs them passed: `key 8123` and `key --show 8123`.
     key) do_key "$@" ;;
     webui) do_webui "$@" ;;
+    hygiene) do_hygiene "$@" ;;
     *) echo "splash-ctl: unknown command: $cmd (try: splash-ctl help)" >&2; exit 1 ;;
 esac

@@ -1,6 +1,6 @@
 <!-- budget: ≤ 400 lines / 15 KB (raised 14 → 15 KB on dykzei's word, for the
      pull_qwen4.py bullet) — read whole by whoever adopts or debugs a box: it is the
-     whole outward interface of the scripts beside it. At 214 / 14.0 KB → ok, 1001 B of
+     whole outward interface of the scripts beside it. At 215 / 14.1 KB → ok, ~900 B of
      headroom. Check: ~/.pi/scripts/doc-budget -->
 
 # splash-tel
@@ -46,6 +46,7 @@ splash-ctl key --list    # every key file and which provider references it
 splash-ctl tuning        # the tuning values this box runs (env + tune.local)
 splash-ctl webui         # is the telemetry page up? (http://127.0.0.1:8101)
 splash-ctl webui stop    # kill the telemetry page (next `up` relaunches it)
+splash-ctl hygiene       # name cache generations; --apply reclaims DEAD, --delete <hash> a named CANDIDATE
 splash-tel               # live dashboard: prefill/decode tok/s, memory, KV
 splash-tel --once        # single snapshot
 splash-tel --prometheus  # raw /metrics
