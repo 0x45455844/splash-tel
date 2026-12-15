@@ -12,3 +12,5 @@ models.local
 # same leak under a different name.
 tune.local
 tune.local.*
+.DS_Store
+__pycache__/
