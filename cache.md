@@ -8,7 +8,7 @@
 The knobs (`PERSISTENT_CACHE`, `MAX_CACHE_DISK`, `CACHE_DIR`, `CACHE_HISTORY_SPACING`,
 `KV_FORMAT`) are the README's Tuning table. This file is what the cache does once it is
 on: what makes a resume cold, and what is already ruled out. From 23 days of
-`serve-8100.log` (93,200 lines, 380 runs) plus the C1 trace — the conclusions, not the
+`serve-8100.log` (93,200 lines, 380 runs) plus an engine-side trace — the conclusions, not the
 re-derivation.
 
 ## One directory per identity — every identity change orphans a generation

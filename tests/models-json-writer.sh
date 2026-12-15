@@ -17,7 +17,7 @@
 #   * the STEP-1 writer writing a `contextWindow` into a LOOPBACK row (case 8):
 #     every row it creates is loopback by construction, so every one of them is
 #     a row the scout re-registers at startup — a HAND-TYPED number there is the
-#     wrong place for the window. C32 amends the regime at the LAUNCH level:
+#     wrong place for the window. The regime is amended at the LAUNCH level:
 #     the post-up write (case 9) states the SERVED window — the engine's own
 #     answer, machine-written on every verified up — which is the fact the scout
 #     re-probes from the same endpoint. The step-1 silence stands.
@@ -175,7 +175,7 @@ says "…so the launch has nothing to write" "untouched"
 # owns it) nor on a remote one (its author does). The launcher knows the
 # `--max-context` it passed; it does not own the row's number.
 #
-# C32 amendment: what the launcher states post-up is not a number it passed but
+# The amendment: what the launcher states post-up is not a number it passed but
 # the SERVED window — the engine's own /status answer, machine-written on every
 # verified up (case 9). The step-1 silence this case pins stands: the create and
 # re-point paths still state no window, and the served-window write is a separate
@@ -240,7 +240,7 @@ expect "…nor a maxTokens over its author's" \
 expect "…creating no local provider on the way" \
 	"$(get "$named" "['providers'].get('Splash')")" "null"
 
-# --- 9. C32's post-up row-write: the SERVED window, machine-written ----------
+# --- 9. the post-up row-write: the SERVED window, machine-written -----------
 # The amendment to case 8's regime: the launcher now states the window the
 # engine itself answered (/status maximum_context_tokens) — never a hand-typed
 # one. Same discipline as every write here: the row that names the served id,

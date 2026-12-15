@@ -28,7 +28,7 @@
 # The per-box value file is part of the contract now (tune.local: the file wins
 # over the exported environment, and a line that does not parse is a refusal to
 # start), and it has NO path override — the script reads `tune.local` next to
-# itself. The one adjudicated exception (C32, dykzei): MAX_CONTEXT — a non-empty
+# itself. The one adjudicated exception (dykzei): MAX_CONTEXT — a non-empty
 # export beats the file line, because splash-up resolves the box's ctx table and
 # the explicit CTX through that export; the file is the passive fallback beneath
 # it. So every run here executes a COPY of the script placed in the fixture
@@ -228,7 +228,7 @@ pair "$a" --ple-memory 4G && ok "a file value reaches the engine" || bad "argv: 
 a=$(mkargs fake-modern "PLE_MEMORY=8G")
 pair "$a" --ple-memory 4G && ok "the file wins over an exported var (Decided 9)" || bad "the export beat the file: $a"
 
-echo "== C32: MAX_CONTEXT is the adjudicated exception (dykzei) =="
+echo "== MAX_CONTEXT is the adjudicated exception (dykzei) =="
 # The environment is this launch's active hand, tune.local the passive standing
 # file: for MAX_CONTEXT a non-empty export beats the file line; the file fills
 # in only when nothing was exported — the box fallback under the menu's ctx

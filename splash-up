@@ -37,7 +37,7 @@
 #                    M = 1024·1024); MAX_CONTEXT is an alias. If the live
 #                    server is running at a different limit, splash-up
 #                    restarts it.
-#                    Precedence (C32, engines.md § Context window): this
+#                    Precedence (engines.md § Context window): this
 #                    export (this launch's active hand), then the box's own
 #                    table (the ctx column of the answering models.list
 #                    entry), then the box fallback (tune.local MAX_CONTEXT,
@@ -151,7 +151,7 @@ Configuration is by environment, not by flag:
                  to restart a running one)
   MODEL_LIST     this box's menu file (default <repo checkout>/models.list):
                  `owner/repo[:variant] | note [| ctx]` per line, first entry
-                 is the box default; ctx is the box's context table (C32)
+                 is the box default; ctx is the box's context table
   MODEL_DIR      serve MODEL from local weights instead of the Hub; the per-box
                  map is models.local next to splash-ctl
   MMPROJ         vision projector for those local weights
@@ -159,7 +159,7 @@ Configuration is by environment, not by flag:
   CTX | MAX_CONTEXT   context limit, e.g. 128K or 1M (K = 1024 tokens,
                  M = 1024·1024); a live server at another limit is restarted.
                  Unset: the answering models.list entry's ctx
-                 column answers (C32), else tune.local MAX_CONTEXT (box
+                 column answers, else tune.local MAX_CONTEXT (box
                  fallback), else the engine default
   THINKING       gone: pi and models.json pick the thinking level. The launcher
                  used to pass --thinking medium and override this session's
@@ -258,7 +258,7 @@ resident=$(live_model); resident_rc=$?
 # git: models.list next to the scripts in the repo checkout. One entry per
 # line, "owner/repo[:variant] | note [| ctx]"; blank lines and #-comments
 # are skipped; the FIRST entry is this box's default. The optional ctx
-# column is the box's ctx table (C32): the window the model is served at,
+# column is the box's ctx table: the window the model is served at,
 # in the K dialect (256K = 256·1024 tokens; M and raw tokens also pass) — it
 # answers when the entry's id is the resolved MODEL, under the explicit
 # export and over the tune.local fallback. MODEL_LIST overrides the
@@ -287,7 +287,7 @@ entry_id() {
 
 # ctx_for_id <id> -> the ctx column (field 3) of the entry whose id is <id>;
 # empty when no entry names it — a pasted id answers nothing and falls through
-# to the box fallback (tune.local, then the engine default). C32: the menu's
+# to the box fallback (tune.local, then the engine default) — the menu's
 # third column is the box's ctx table.
 ctx_for_id() {
     list_entries | while IFS= read -r line; do
@@ -359,7 +359,7 @@ export MODEL
 # declared by the engine (its /v1/models `reasoning` object), not by a script
 # that starts servers.
 
-# Context limit (C32 precedence, engines.md § Context window): the explicit
+# Context limit (engines.md § Context window): the explicit
 # export for this launch (CTX=128K is the everyday spelling, MAX_CONTEXT
 # splash-ctl's name also works), then the box's OWN table — the ctx column of
 # the entry whose id is the resolved MODEL — then the box fallback
@@ -413,7 +413,7 @@ KEY_REFERENCE="!$SPLASH_CTL_DIR/splash-ctl key --show $PORT"
 # is not touched: not its key, not its sampling, not its models.
 #
 # The writer source lives in ONE place — tests/models-json-writer.sh extracts
-# this block, and a second copy of the writer is a second answer. C32 calls it
+# this block, and a second copy of the writer is a second answer. It is called
 # twice: here (five args — the bootstrap/re-point floor) and after the verified
 # up (six — the served window lands in the row this launch maintains).
 WRITER_PY=$(cat <<'PYEOF'
@@ -449,7 +449,7 @@ def write_config(config, path):
 
 path = Path(sys.argv[1]).expanduser().resolve()
 model_id, port, key_reference, provider_name = sys.argv[2:6]
-# C32: an optional sixth arg is the SERVED window the engine just answered
+# An optional sixth arg is the SERVED window the engine just answered
 # (/status maximum_context_tokens). Present = the post-up row-write: land it in
 # the row that names the served id and touch nothing else. The launch has
 # already succeeded by then, so a missing provider or row is a note, never a
@@ -477,7 +477,7 @@ try:
                          and (str(p.get("baseUrl", "")).rstrip("/").endswith(f":{port}/v1")
                               or str(p.get("baseUrl", "")).rstrip("/").endswith(f":{port}"))), None)
     if served_ctx is not None:
-        # --- C32's post-up row-write ------------------------------------
+        # --- the post-up row-write ---------------------------------------
         # The unidirectional flow (engines.md § Context window): the served
         # window — the engine's own answer — lands in pi's models.json, so
         # compaction never disagrees with the engine's cap. The scout
@@ -546,7 +546,7 @@ finally:
     os.close(lock_fd)
 PYEOF
 )
-# Step 1's call: the bootstrap/re-point floor (five args). C32's second call —
+# Step 1's call: the bootstrap/re-point floor (five args). The second call —
 # the served window — rides after the verified up, below.
 printf '%s\n' "$WRITER_PY" | python3 - "$MODELS_JSON" "$MODEL" "$PORT" "$KEY_REFERENCE" "$PI_PROVIDER_NAME" || die "failed to update models.json"
 
@@ -606,7 +606,7 @@ if [ -n "$CTX_TOKENS" ]; then
     fi
 fi
 
-# --- C32 row-write: the served window lands in the row this launch maintains ----
+# --- the row-write: the served window lands in the row this launch maintains ---
 # The unidirectional flow (engines.md § Context window): up writes the window
 # the engine itself answered — /status maximum_context_tokens — into pi's
 # models.json, so pi's compaction never disagrees with the engine's cap; the
@@ -614,11 +614,11 @@ fi
 # write that cannot happen is a loud note, never a failure of the up. The
 # scout re-probes at every session start and re-registers the same fact from
 # the same endpoint — two writers, one source, the same number (ext-scout
-# models-json-bootstrap.md § Who may state the context window, as amended by
-# C32: the launcher states the SERVED window, never a hand-typed one).
+# models-json-bootstrap.md § Who may state the context window — amended: the
+# launcher states the SERVED window, never a hand-typed one).
 # The mismatch check above already read the served window when a limit was
 # asked for — and re-read it after a restart — so reuse that read instead of
-# dialing /status twice (C32 round 1, R1-F1). With no limit asked for the
+# dialing /status twice. With no limit asked for the
 # block above never ran, and this is the only read.
 if [ -n "$CTX_TOKENS" ]; then
     SERVED_CTX="$live"

@@ -1,5 +1,5 @@
 #!/bin/sh
-# tests/splash-up-ctx.sh — gate for C32's context seam and post-up row-write.
+# tests/splash-up-ctx.sh — gate for the context seam and the post-up row-write.
 #
 # What it protects: the precedence the engines.md § Context window ruling gives
 # splash — explicit CTX → the menu's ctx table → tune.local fallback → engine
@@ -34,7 +34,7 @@ cp "$repo/splash-up" "$box/bin/splash-up"
 chmod +x "$box/bin/splash-up"
 
 # fake splash-ctl: records every call and the MAX_CONTEXT each server verb was
-# handed (the seam C32 resolves), and emulates the runtime lock.
+# handed (the seam this gate pins), and emulates the runtime lock.
 cat >"$box/bin/splash-ctl" <<'EOF'
 #!/bin/sh
 printf '%s\n' "$*" >>"$CTL_LOG"
@@ -141,7 +141,7 @@ print(next((str(m.get('contextWindow')) for m in rows if m['id'] == sys.argv[2])
 WITH_CTX="a/WithCtx:Q4"
 NO_CTX="b/NoCtx:Q4"
 
-echo "== C32: the table answers, and the served window lands =="
+echo "== the table answers, and the served window lands =="
 run_up MODEL="$WITH_CTX" FAKE_STATUS_MODEL="$WITH_CTX" FAKE_SERVED_CTX=262144
 last_ctx=$(tail -1 "$box/ctx.log" 2>/dev/null)
 [ "$last_ctx" = "262144" ] \
@@ -151,14 +151,14 @@ last_ctx=$(tail -1 "$box/ctx.log" 2>/dev/null)
     && ok "…and the served window lands in the row that names the served id" \
     || bad "row-write: row ctx=$(row_ctx "$WITH_CTX")"
 
-echo "== C32: the explicit export beats the table =="
+echo "== the explicit export beats the table =="
 run_up MODEL="$WITH_CTX" CTX=128K FAKE_STATUS_MODEL="$WITH_CTX" FAKE_SERVED_CTX=131072
 last_ctx=$(tail -1 "$box/ctx.log" 2>/dev/null)
 [ "$last_ctx" = "131072" ] \
     && ok "an explicit CTX beats the table (128K -> 131072, not 262144)" \
     || bad "explicit-vs-table: ctx.log last=[$last_ctx]"
 
-echo "== C32: a ctx-less entry and a pasted id answer nothing =="
+echo "== a ctx-less entry and a pasted id answer nothing =="
 run_up MODEL="$NO_CTX" FAKE_STATUS_MODEL="$NO_CTX" FAKE_SERVED_CTX=524288
 last_ctx=$(tail -1 "$box/ctx.log" 2>/dev/null)
 [ -z "$last_ctx" ] \
@@ -174,7 +174,7 @@ last_ctx=$(tail -1 "$box/ctx.log" 2>/dev/null)
     && ok "a pasted id the menu does not name answers nothing" \
     || bad "pasted id: ctx.log last=[$last_ctx]"
 
-echo "== C32: a raw-token table value passes through =="
+echo "== a raw-token table value passes through =="
 printf '%s | raw tokens | 512000\n' "$WITH_CTX" >"$box/models.list"
 run_up MODEL="$WITH_CTX" FAKE_STATUS_MODEL="$WITH_CTX" FAKE_SERVED_CTX=512000
 last_ctx=$(tail -1 "$box/ctx.log" 2>/dev/null)
@@ -182,7 +182,7 @@ last_ctx=$(tail -1 "$box/ctx.log" 2>/dev/null)
     && ok "a raw-token ctx value passes through (512000)" \
     || bad "raw tokens: ctx.log last=[$last_ctx]"
 
-echo "== C40: the M spelling parses like K (1M = 1024·1024) =="
+echo "== the M spelling parses like K (1M = 1024·1024) =="
 run_up MODEL="$WITH_CTX" CTX=1M FAKE_STATUS_MODEL="$WITH_CTX" FAKE_SERVED_CTX=1048576
 last_ctx=$(tail -1 "$box/ctx.log" 2>/dev/null)
 rc=$(cat "$box/rc")
@@ -192,7 +192,7 @@ else
     bad "M spelling: ctx.log last=[$last_ctx] rc=$rc out=$(cat "$box/out")"
 fi
 
-echo "== C32: an agreeing served window writes nothing =="
+echo "== an agreeing served window writes nothing =="
 printf '%s | the ctx table entry | 256K\n' "$WITH_CTX" >"$box/models.list"
 run_up MODEL="$WITH_CTX" FAKE_STATUS_MODEL="$WITH_CTX" FAKE_SERVED_CTX=262144
 before=$(shasum "$box/agent/models.json" | cut -d' ' -f1)
@@ -204,7 +204,7 @@ else
     bad "idempotent: before=$before after=$after out=$(cat "$box/out")"
 fi
 
-echo "== C32: a limit the server does not honor restarts, then dies =="
+echo "== a limit the server does not honor restarts, then dies =="
 run_up MODEL="$WITH_CTX" CTX=128K FAKE_STATUS_MODEL="$WITH_CTX" FAKE_SERVED_CTX=999999
 if grep -q "restart" "$box/ctl.log" && [ "$(cat "$box/rc")" != "0" ]; then
     ok "a live server at another limit is restarted, and the mismatch still dies"
