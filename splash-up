@@ -148,7 +148,9 @@ Configuration is by environment, not by flag:
                  menu -> the stock default; unset while the engine is ALREADY UP
                  -> what is resident (a launch that names no model does not get
                  to restart a running one)
-  MODEL_LIST     this box's menu file (default <repo checkout>/models.list)
+  MODEL_LIST     this box's menu file (default <repo checkout>/models.list):
+                 `owner/repo[:variant] | note [| ctx]` per line, first entry
+                 is the box default; ctx is the box's context table (C32)
   MODEL_DIR      serve MODEL from local weights instead of the Hub; the per-box
                  map is models.local next to splash-ctl
   MMPROJ         vision projector for those local weights
@@ -611,7 +613,15 @@ fi
 # the same endpoint — two writers, one source, the same number (ext-scout
 # models-json-bootstrap.md § Who may state the context window, as amended by
 # C32: the launcher states the SERVED window, never a hand-typed one).
-SERVED_CTX="$(live_ctx)"
+# The mismatch check above already read the served window when a limit was
+# asked for — and re-read it after a restart — so reuse that read instead of
+# dialing /status twice (C32 round 1, R1-F1). With no limit asked for the
+# block above never ran, and this is the only read.
+if [ -n "$CTX_TOKENS" ]; then
+    SERVED_CTX="$live"
+else
+    SERVED_CTX="$(live_ctx)"
+fi
 if [ -n "$SERVED_CTX" ]; then
     printf '%s\n' "$WRITER_PY" | python3 - "$MODELS_JSON" "$MODEL" "$PORT" "" \
         "$PI_PROVIDER_NAME" "$SERVED_CTX" \
