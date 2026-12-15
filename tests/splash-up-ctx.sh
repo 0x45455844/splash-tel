@@ -182,6 +182,16 @@ last_ctx=$(tail -1 "$box/ctx.log" 2>/dev/null)
     && ok "a raw-token ctx value passes through (512000)" \
     || bad "raw tokens: ctx.log last=[$last_ctx]"
 
+echo "== C40: the M spelling parses like K (1M = 1024·1024) =="
+run_up MODEL="$WITH_CTX" CTX=1M FAKE_STATUS_MODEL="$WITH_CTX" FAKE_SERVED_CTX=1048576
+last_ctx=$(tail -1 "$box/ctx.log" 2>/dev/null)
+rc=$(cat "$box/rc")
+if [ "$last_ctx" = "1048576" ] && [ "$rc" = "0" ]; then
+    ok "1M -> 1048576: the M spelling parses and the mismatch check agrees"
+else
+    bad "M spelling: ctx.log last=[$last_ctx] rc=$rc out=$(cat "$box/out")"
+fi
+
 echo "== C32: an agreeing served window writes nothing =="
 printf '%s | the ctx table entry | 256K\n' "$WITH_CTX" >"$box/models.list"
 run_up MODEL="$WITH_CTX" FAKE_STATUS_MODEL="$WITH_CTX" FAKE_SERVED_CTX=262144

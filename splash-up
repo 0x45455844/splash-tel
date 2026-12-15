@@ -33,9 +33,10 @@
 #                    a GGUF served from a directory is text only without one —
 #                    also passed through untouched
 #   PORT             server port, default 8100
-#   CTX              server context limit, e.g. 128K (K = 1024 tokens);
-#                    MAX_CONTEXT is an alias. If the live server is running
-#                    at a different limit, splash-up restarts it.
+#   CTX              server context limit, e.g. 128K (K = 1024 tokens;
+#                    M = 1024·1024); MAX_CONTEXT is an alias. If the live
+#                    server is running at a different limit, splash-up
+#                    restarts it.
 #                    Precedence (C32, engines.md § Context window): this
 #                    export (this launch's active hand), then the box's own
 #                    table (the ctx column of the answering models.list
@@ -155,8 +156,9 @@ Configuration is by environment, not by flag:
                  map is models.local next to splash-ctl
   MMPROJ         vision projector for those local weights
   PORT           server port, default 8100
-  CTX | MAX_CONTEXT   context limit, e.g. 128K; a live server at another limit
-                 is restarted. Unset: the answering models.list entry's ctx
+  CTX | MAX_CONTEXT   context limit, e.g. 128K or 1M (K = 1024 tokens,
+                 M = 1024·1024); a live server at another limit is restarted.
+                 Unset: the answering models.list entry's ctx
                  column answers (C32), else tune.local MAX_CONTEXT (box
                  fallback), else the engine default
   THINKING       gone: pi and models.json pick the thinking level. The launcher
@@ -257,7 +259,7 @@ resident=$(live_model); resident_rc=$?
 # line, "owner/repo[:variant] | note [| ctx]"; blank lines and #-comments
 # are skipped; the FIRST entry is this box's default. The optional ctx
 # column is the box's ctx table (C32): the window the model is served at,
-# in the K dialect (256K = 256·1024 tokens; raw tokens also pass) — it
+# in the K dialect (256K = 256·1024 tokens; M and raw tokens also pass) — it
 # answers when the entry's id is the resolved MODEL, under the explicit
 # export and over the tune.local fallback. MODEL_LIST overrides the
 # path. No list at all (fresh clone) -> stock Qwen3.8-27B, so first start
@@ -372,6 +374,7 @@ CTX_TOKENS=""
 if [ -n "$MAX_CONTEXT" ]; then
     case "$MAX_CONTEXT" in
         *[Kk]) CTX_TOKENS=$(( ${MAX_CONTEXT%?} * 1024 )) ;;
+        *[Mm]) CTX_TOKENS=$(( ${MAX_CONTEXT%?} * 1024 * 1024 )) ;;
         *)     CTX_TOKENS="$MAX_CONTEXT" ;;
     esac
     # splash-ctl only knows MAX_CONTEXT; normalize to raw tokens and export
