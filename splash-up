@@ -36,6 +36,14 @@
 #   CTX              server context limit, e.g. 128K (K = 1024 tokens);
 #                    MAX_CONTEXT is an alias. If the live server is running
 #                    at a different limit, splash-up restarts it.
+#                    Precedence (C32, engines.md § Context window): this
+#                    export (this launch's active hand), then the box's own
+#                    table (the ctx column of the answering models.list
+#                    entry), then the box fallback (tune.local MAX_CONTEXT,
+#                    which splash-ctl applies when nothing is exported here),
+#                    then the engine's default. An export beats a file line:
+#                    the file is the passive standing decision, the export is
+#                    this launch (dykzei).
 #   TEMPERATURE / TOP_P / TOP_K / MIN_P / PRESENCE_PENALTY / FREQUENCY_PENALTY
 #                    are GONE. The server has no sampling dial (`splash serve`
 #                    takes no temperature/top_p/top_k), and pi sends sampling in
@@ -146,7 +154,9 @@ Configuration is by environment, not by flag:
   MMPROJ         vision projector for those local weights
   PORT           server port, default 8100
   CTX | MAX_CONTEXT   context limit, e.g. 128K; a live server at another limit
-                 is restarted
+                 is restarted. Unset: the answering models.list entry's ctx
+                 column answers (C32), else tune.local MAX_CONTEXT (box
+                 fallback), else the engine default
   THINKING       gone: pi and models.json pick the thinking level. The launcher
                  used to pass --thinking medium and override this session's
                  setting on every launch
@@ -242,8 +252,12 @@ resident=$(live_model); resident_rc=$?
 
 # Per-box model menu. Hardware differs per box, so the menu lives OUTSIDE
 # git: models.list next to the scripts in the repo checkout. One entry per
-# line, "owner/repo[:variant] | note"; blank lines and #-comments are
-# skipped; the FIRST entry is this box's default. MODEL_LIST overrides the
+# line, "owner/repo[:variant] | note [| ctx]"; blank lines and #-comments
+# are skipped; the FIRST entry is this box's default. The optional ctx
+# column is the box's ctx table (C32): the window the model is served at,
+# in the K dialect (256K = 256·1024 tokens; raw tokens also pass) — it
+# answers when the entry's id is the resolved MODEL, under the explicit
+# export and over the tune.local fallback. MODEL_LIST overrides the
 # path. No list at all (fresh clone) -> stock Qwen3.8-27B, so first start
 # just pulls and runs.
 self=$0
@@ -267,6 +281,22 @@ entry_id() {
         | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//'
 }
 
+# ctx_for_id <id> -> the ctx column (field 3) of the entry whose id is <id>;
+# empty when no entry names it — a pasted id answers nothing and falls through
+# to the box fallback (tune.local, then the engine default). C32: the menu's
+# third column is the box's ctx table.
+ctx_for_id() {
+    list_entries | while IFS= read -r line; do
+        id=$(printf '%s' "$line" | cut -d'|' -f1 \
+             | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')
+        if [ "$id" = "$1" ]; then
+            printf '%s' "$line" | cut -d'|' -f3 \
+                | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//'
+            break
+        fi
+    done
+}
+
 # No MODEL in the environment? Ask on an interactive tty; otherwise take
 # the box default (first list entry, else stock) so non-tty/CI use stays
 # deterministic.
@@ -287,7 +317,7 @@ if [ -z "${MODEL:-}" ]; then
             }'
         else
             echo "  (no $MODEL_LIST yet — stock default.)"
-            echo "   Add 'owner/repo[:variant] | note' lines there to build this box's menu.)"
+            echo "   Add 'owner/repo[:variant] | note [| ctx]' lines there to build this box's menu.)"
         fi
         printf 'splash-up: choice [1], or paste an owner/repo[:variant] id: '
         read -r pick || pick=""
@@ -325,9 +355,17 @@ export MODEL
 # declared by the engine (its /v1/models `reasoning` object), not by a script
 # that starts servers.
 
-# Context limit: CTX=128K is the everyday spelling, MAX_CONTEXT (splash-ctl's
-# name) also works. Normalized to raw tokens for comparison with /status.
+# Context limit (C32 precedence, engines.md § Context window): the explicit
+# export for this launch (CTX=128K is the everyday spelling, MAX_CONTEXT
+# splash-ctl's name also works), then the box's OWN table — the ctx column of
+# the entry whose id is the resolved MODEL — then the box fallback
+# (tune.local MAX_CONTEXT, which splash-ctl applies when nothing is exported
+# here), then the engine's default. Normalized to raw tokens for comparison
+# with /status.
 MAX_CONTEXT="${MAX_CONTEXT:-${CTX:-}}"
+if [ -z "$MAX_CONTEXT" ]; then
+    MAX_CONTEXT=$(ctx_for_id "$MODEL")
+fi
 CTX_TOKENS=""
 if [ -n "$MAX_CONTEXT" ]; then
     case "$MAX_CONTEXT" in
@@ -337,7 +375,10 @@ if [ -n "$MAX_CONTEXT" ]; then
     # splash-ctl only knows MAX_CONTEXT; normalize to raw tokens and export
     # so every splash-ctl call below (up *and* restart) starts the server
     # with --max-context — a restart that dropped the limit would just
-    # come back at the default and fail the check after it.
+    # come back at the default and fail the check after it. The export beats
+    # a tune.local line for this knob (dykzei: the file is the passive
+    # standing decision, the export this launch's active hand); splash-ctl
+    # carries the adjudicated exception.
     MAX_CONTEXT="$CTX_TOKENS"
     export MAX_CONTEXT
 fi
@@ -365,7 +406,12 @@ KEY_REFERENCE="!$SPLASH_CTL_DIR/splash-ctl key --show $PORT"
 # not up yet, because pi's defaultProvider is Splash and a provider that does not
 # exist is a startup error rather than a fallback. An entry that already exists
 # is not touched: not its key, not its sampling, not its models.
-python3 - "$MODELS_JSON" "$MODEL" "$PORT" "$KEY_REFERENCE" "$PI_PROVIDER_NAME" <<'PYEOF' || die "failed to update models.json"
+#
+# The writer source lives in ONE place — tests/models-json-writer.sh extracts
+# this block, and a second copy of the writer is a second answer. C32 calls it
+# twice: here (five args — the bootstrap/re-point floor) and after the verified
+# up (six — the served window lands in the row this launch maintains).
+WRITER_PY=$(cat <<'PYEOF'
 import fcntl, json, os, stat, sys, tempfile
 from contextlib import suppress
 from pathlib import Path
@@ -377,8 +423,33 @@ def is_local(url):
     machine — see the caller."""
     return (urlparse(str(url)).hostname or "").lower() in ("localhost", "127.0.0.1", "0.0.0.0", "::1")
 
+def write_config(config, path):
+    """Build the new file first and validate it; only then swap, so a failure
+    can never leave the original without its replacement. One-shot .bak."""
+    fd, tmp = tempfile.mkstemp(dir=path.parent)
+    try:
+        with os.fdopen(fd, "w") as out:
+            json.dump(config, out, indent=2)
+            out.write("\n")
+        os.chmod(tmp, stat.S_IMODE(path.stat().st_mode) if path.exists() else 0o600)
+        json.loads(Path(tmp).read_text())
+        backup = path.with_suffix(path.suffix + ".bak")
+        if path.exists() and not backup.exists():
+            os.replace(path, backup)
+        os.replace(tmp, path)
+    finally:
+        with suppress(FileNotFoundError):
+            os.unlink(tmp)
+
+
 path = Path(sys.argv[1]).expanduser().resolve()
 model_id, port, key_reference, provider_name = sys.argv[2:6]
+# C32: an optional sixth arg is the SERVED window the engine just answered
+# (/status maximum_context_tokens). Present = the post-up row-write: land it in
+# the row that names the served id and touch nothing else. The launch has
+# already succeeded by then, so a missing provider or row is a note, never a
+# create — step 1 is the party that builds the floor.
+served_ctx = int(sys.argv[6]) if len(sys.argv) > 6 else None
 
 path.parent.mkdir(parents=True, exist_ok=True)
 lock_fd = os.open(path.parent, os.O_RDONLY)
@@ -400,64 +471,79 @@ try:
                          if is_local(p.get("baseUrl", ""))
                          and (str(p.get("baseUrl", "")).rstrip("/").endswith(f":{port}/v1")
                               or str(p.get("baseUrl", "")).rstrip("/").endswith(f":{port}"))), None)
-    created = []
-    if provider is None:
-        providers[provider_name] = provider = {
-            "baseUrl": f"http://127.0.0.1:{port}/v1",
-            "api": "openai-completions",
-            "apiKey": key_reference,
-            "models": [],
-        }
-        created.append(f"created provider {provider_name}")
-    models = provider.setdefault("models", [])
-    if not models:
-        # A floor entry so `pi --model $MODEL` resolves before the scout probes;
-        # live registration replaces this list with what the engine serves.
-        models.append({"id": model_id, "reasoning": True, "input": ["text", "image"]})
-        created.append(f"created model {model_id}")
-    elif not any(m.get("id") == model_id for m in models):
-        # ONE row per provider, and its `id` is the nameplate the scout joins
-        # policy on: `declaredPolicy(provider, served.id)` matches by id, so a row
-        # naming a weight that is not resident is a row whose sampling is never
-        # sent. This script is the party that knows what it just served, so it
-        # re-points the id: the one field a swap makes stale, and the only field
-        # written here. Hand-authored `samplingParams` survives every launch.
-        #
-        # Only when NO row names it. A legacy row further down may already be that
-        # nameplate, and the join returns the FIRST match: re-pointing row 1 would
-        # put two rows under one id and hand the served weight row 1's sampling —
-        # the silent mis-sampling this whole rule exists to remove.
-        models[0]["id"] = model_id
-        created.append(f"model id -> {model_id}")
-    if not created:
-        print(f"models.json: untouched (:{port} already declared)")
+    if served_ctx is not None:
+        # --- C32's post-up row-write ------------------------------------
+        # The unidirectional flow (engines.md § Context window): the served
+        # window — the engine's own answer — lands in pi's models.json, so
+        # compaction never disagrees with the engine's cap. The scout
+        # re-probes at every session start and re-registers the same fact
+        # from the same endpoint; two writers, one source, the same number.
+        # Nothing here is hand-typed, so nothing goes stale in silence: the
+        # write rides every verified up.
+        row = None
+        if provider is not None:
+            row = next((m for m in provider.get("models", [])
+                        if m.get("id") == model_id), None)
+        if provider is None:
+            print(f"models.json: no provider for :{port} — served window not written")
+        elif row is None:
+            print(f"models.json: no row for '{model_id}' on :{port} — served window "
+                  "not written; wire the row by hand")
+        elif row.get("contextWindow") == served_ctx:
+            print(f"models.json: '{model_id}' already at {served_ctx} — untouched")
+        else:
+            old = row.get("contextWindow")
+            row["contextWindow"] = served_ctx
+            write_config(config, path)
+            print(f"models.json: '{model_id}' contextWindow {old} -> {served_ctx}")
     else:
-        # Build the new file first and validate it; only then swap, so a
-        # failure can never leave the original without its replacement.
-        fd, tmp = tempfile.mkstemp(dir=path.parent)
-        try:
-            with os.fdopen(fd, "w") as out:
-                json.dump(config, out, indent=2)
-                out.write("\n")
-            os.chmod(tmp, stat.S_IMODE(path.stat().st_mode) if path.exists() else 0o600)
-            json.loads(Path(tmp).read_text())
-            backup = path.with_suffix(path.suffix + ".bak")
-            if path.exists() and not backup.exists():
-                os.replace(path, backup)
-            os.replace(tmp, path)
-        finally:
-            with suppress(FileNotFoundError):
-                os.unlink(tmp)
-        print(f"models.json: {', '.join(created)} for :{port}")
-        if len(models) > 1:
-            # Rows a previous convention left behind: the join is by id, so an
-            # extra row can only ever apply to the weight it names. Deleting one
-            # deletes whoever hand-typed its sampling, so this says and does not.
-            print(f"models.json: note — {len(models)} rows declared; only the first "
-                  f"is maintained, merge the rest by hand")
+        created = []
+        if provider is None:
+            providers[provider_name] = provider = {
+                "baseUrl": f"http://127.0.0.1:{port}/v1",
+                "api": "openai-completions",
+                "apiKey": key_reference,
+                "models": [],
+            }
+            created.append(f"created provider {provider_name}")
+        models = provider.setdefault("models", [])
+        if not models:
+            # A floor entry so `pi --model $MODEL` resolves before the scout probes;
+            # live registration replaces this list with what the engine serves.
+            models.append({"id": model_id, "reasoning": True, "input": ["text", "image"]})
+            created.append(f"created model {model_id}")
+        elif not any(m.get("id") == model_id for m in models):
+            # ONE row per provider, and its `id` is the nameplate the scout joins
+            # policy on: `declaredPolicy(provider, served.id)` matches by id, so a row
+            # naming a weight that is not resident is a row whose sampling is never
+            # sent. This script is the party that knows what it just served, so it
+            # re-points the id: the one field a swap makes stale, and the only field
+            # written here. Hand-authored `samplingParams` survives every launch.
+            #
+            # Only when NO row names it. A legacy row further down may already be that
+            # nameplate, and the join returns the FIRST match: re-pointing row 1 would
+            # put two rows under one id and hand the served weight row 1's sampling —
+            # the silent mis-sampling this whole rule exists to remove.
+            models[0]["id"] = model_id
+            created.append(f"model id -> {model_id}")
+        if not created:
+            print(f"models.json: untouched (:{port} already declared)")
+        else:
+            write_config(config, path)
+            print(f"models.json: {', '.join(created)} for :{port}")
+            if len(models) > 1:
+                # Rows a previous convention left behind: the join is by id, so an
+                # extra row can only ever apply to the weight it names. Deleting one
+                # deletes whoever hand-typed its sampling, so this says and does not.
+                print(f"models.json: note — {len(models)} rows declared; only the first "
+                      f"is maintained, merge the rest by hand")
 finally:
     os.close(lock_fd)
 PYEOF
+)
+# Step 1's call: the bootstrap/re-point floor (five args). C32's second call —
+# the served window — rides after the verified up, below.
+printf '%s\n' "$WRITER_PY" | python3 - "$MODELS_JSON" "$MODEL" "$PORT" "$KEY_REFERENCE" "$PI_PROVIDER_NAME" || die "failed to update models.json"
 
 # --- 2. Make sure the server is up and serving $MODEL ----------------------
 #
@@ -511,8 +597,27 @@ if [ -n "$CTX_TOKENS" ]; then
         echo "splash-up: live context is ${live} tokens, requested $MAX_CONTEXT ($CTX_TOKENS); restarting server"
         "$SPLASH_CTL_DIR/splash-ctl" restart "$PORT" || die "server restart failed"
         live="$(live_ctx)"
-        [ "$live" = "$CTX_TOKENS" ] || die "context is ${live:-?} after restart (server log: $HOME/Library/Logs/splash/serve-${PORT}.log); expected $CTX_TOKENS — if tune.local next to splash-ctl pins MAX_CONTEXT, the file wins over CTX=/MAX_CONTEXT exported here: 'splash-ctl tuning' prints what this box actually starts with"
+        [ "$live" = "$CTX_TOKENS" ] || die "context is ${live:-?} after restart (server log: $HOME/Library/Logs/splash/serve-${PORT}.log); expected $CTX_TOKENS — 'splash-ctl tuning' prints what this box actually starts with"
     fi
+fi
+
+# --- C32 row-write: the served window lands in the row this launch maintains ----
+# The unidirectional flow (engines.md § Context window): up writes the window
+# the engine itself answered — /status maximum_context_tokens — into pi's
+# models.json, so pi's compaction never disagrees with the engine's cap; the
+# engine never reads a pi file to aim itself. The launch already succeeded: a
+# write that cannot happen is a loud note, never a failure of the up. The
+# scout re-probes at every session start and re-registers the same fact from
+# the same endpoint — two writers, one source, the same number (ext-scout
+# models-json-bootstrap.md § Who may state the context window, as amended by
+# C32: the launcher states the SERVED window, never a hand-typed one).
+SERVED_CTX="$(live_ctx)"
+if [ -n "$SERVED_CTX" ]; then
+    printf '%s\n' "$WRITER_PY" | python3 - "$MODELS_JSON" "$MODEL" "$PORT" "" \
+        "$PI_PROVIDER_NAME" "$SERVED_CTX" \
+        || echo "splash-up: models.json served-window write failed — row untouched" >&2
+else
+    echo "splash-up: note — /status carried no maximum_context_tokens; models.json row untouched" >&2
 fi
 
 # --- LM1: the observation recorder rides the engine --------------------------

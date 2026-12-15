@@ -28,7 +28,10 @@
 # The per-box value file is part of the contract now (tune.local: the file wins
 # over the exported environment, and a line that does not parse is a refusal to
 # start), and it has NO path override — the script reads `tune.local` next to
-# itself. So every run here executes a COPY of the script placed in the fixture
+# itself. The one adjudicated exception (C32, dykzei): MAX_CONTEXT — a non-empty
+# export beats the file line, because splash-up resolves the box's ctx table and
+# the explicit CTX through that export; the file is the passive fallback beneath
+# it. So every run here executes a COPY of the script placed in the fixture
 # bin, which makes the fixture directory the script's own directory: the file
 # under test is at the DEFAULT path, and a tune.local belonging to the
 # developer's real box cannot impersonate a fixture. That is also what makes the
@@ -224,6 +227,29 @@ a=$(mkargs fake-modern "")
 pair "$a" --ple-memory 4G && ok "a file value reaches the engine" || bad "argv: $a"
 a=$(mkargs fake-modern "PLE_MEMORY=8G")
 pair "$a" --ple-memory 4G && ok "the file wins over an exported var (Decided 9)" || bad "the export beat the file: $a"
+
+echo "== C32: MAX_CONTEXT is the adjudicated exception (dykzei) =="
+# The environment is this launch's active hand, tune.local the passive standing
+# file: for MAX_CONTEXT a non-empty export beats the file line; the file fills
+# in only when nothing was exported — the box fallback under the menu's ctx
+# table. Every other knob keeps file-wins-over-export (pinned above).
+tune_file "MAX_CONTEXT=420000"
+a=$(mkargs fake-modern "MAX_CONTEXT=262144")
+pair "$a" --max-context 262144 \
+    && ok "an exported MAX_CONTEXT beats the file line" \
+    || bad "export-vs-file: $a"
+grep -q "deferred to the export" "$t/out" \
+    && ok "…and the deferral is reported, never silent" \
+    || bad "deferral note missing: $(cat "$t/out")"
+a=$(mkargs fake-modern "MAX_CONTEXT=")
+pair "$a" --max-context 420000 \
+    && ok "with nothing exported the file fills in — the box fallback" \
+    || bad "file-fills: $a"
+if grep -q "deferred to the export" "$t/out"; then
+    bad "a file-filled start reported a deferral: $(cat "$t/out")"
+else
+    ok "…and no deferral is reported when nothing was exported"
+fi
 
 tune_file "# this box's tuned values
 

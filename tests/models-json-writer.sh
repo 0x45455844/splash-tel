@@ -14,10 +14,13 @@
 #     join is back, so a swapped engine quietly loses hand-authored sampling;
 #   * matching a provider by PORT ONLY, which on a box that declares a remote
 #     engine on :8100 appends a local model id into the other Mac's catalogue;
-#   * writing a `contextWindow` into a LOOPBACK row (case 8): every row this
-#     writer creates is loopback by construction, so every one of them is a row
-#     the scout re-registers at startup — see the case for why a number here is
-#     the wrong place for the window.
+#   * the STEP-1 writer writing a `contextWindow` into a LOOPBACK row (case 8):
+#     every row it creates is loopback by construction, so every one of them is
+#     a row the scout re-registers at startup — a HAND-TYPED number there is the
+#     wrong place for the window. C32 amends the regime at the LAUNCH level:
+#     the post-up write (case 9) states the SERVED window — the engine's own
+#     answer, machine-written on every verified up — which is the fact the scout
+#     re-probes from the same endpoint. The step-1 silence stands.
 #
 # Run it after touching the PYEOF block in splash-up:
 #
@@ -51,9 +54,14 @@ sed -n "/<<'PYEOF'/,/^PYEOF$/p" "$up" | sed '1d;$d' > "$t/writer.py" || exit 1
 blocks=$(grep -c "PYEOF" "$up")
 expect "the extraction window is the whole writer (one PYEOF block)" "$blocks" "2"
 
-run_writer() {  # run_writer <file> <model> <port> <key-ref> <provider>
-	out=$(python3 "$t/writer.py" "$1" "$2" "$3" "$4" "$5" 2>&1) \
-		|| { bad "writer exited: $out"; return; }
+run_writer() {  # run_writer <file> <model> <port> <key-ref> <provider> [served-ctx]
+	if [ "$#" -ge 6 ]; then
+		out=$(python3 "$t/writer.py" "$1" "$2" "$3" "$4" "$5" "$6" 2>&1) \
+			|| { bad "writer exited: $out"; return; }
+	else
+		out=$(python3 "$t/writer.py" "$1" "$2" "$3" "$4" "$5" 2>&1) \
+			|| { bad "writer exited: $out"; return; }
+	fi
 }
 
 # get <file> <python expression rooted at the document>
@@ -166,6 +174,12 @@ says "…so the launch has nothing to write" "untouched"
 # origin-free one: never state the window, neither on a loopback row (the probe
 # owns it) nor on a remote one (its author does). The launcher knows the
 # `--max-context` it passed; it does not own the row's number.
+#
+# C32 amendment: what the launcher states post-up is not a number it passed but
+# the SERVED window — the engine's own /status answer, machine-written on every
+# verified up (case 9). The step-1 silence this case pins stands: the create and
+# re-point paths still state no window, and the served-window write is a separate
+# call after the engine has answered.
 win="$t/window.json"
 run_writer "$win" "unsloth/A:Q4" 8100 k Splash
 expect "a created row carries NO contextWindow" \
@@ -225,6 +239,51 @@ expect "…nor a maxTokens over its author's" \
 	"$(get "$named" "['providers']['Splash2']['models'][0].get('maxTokens')")" "16384"
 expect "…creating no local provider on the way" \
 	"$(get "$named" "['providers'].get('Splash')")" "null"
+
+# --- 9. C32's post-up row-write: the SERVED window, machine-written ----------
+# The amendment to case 8's regime: the launcher now states the window the
+# engine itself answered (/status maximum_context_tokens) — never a hand-typed
+# one. Same discipline as every write here: the row that names the served id,
+# nothing else; untouched when it already agrees; a note, never a create, when
+# no row names it. The scout re-probes the same fact at session start; two
+# writers, one source, the same number.
+served="$t/served.json"
+write_fixture "$served" "{'Splash':{'baseUrl':'http://localhost:8100/v1','apiKey':'k','models':[\
+{'id':'unsloth/A:Q4','samplingParams':{'temperature':0.5}},\
+{'id':'unsloth/OLD:Q3'}]}}"
+run_writer "$served" "unsloth/A:Q4" 8100 k Splash 262144
+expect "the served window lands in the row that names the served id" \
+	"$(get "$served" "['providers']['Splash']['models'][0]['contextWindow']")" "262144"
+expect "…and the hand-authored sampling still survives it" \
+	"$(get "$served" "['providers']['Splash']['models'][0]['samplingParams']")" \
+	'{"temperature": 0.5}'
+expect "…the row that names no served weight is untouched" \
+	"$(get "$served" "['providers']['Splash']['models'][1].get('contextWindow')")" "null"
+says "…and says what it wrote" "contextWindow None -> 262144"
+
+before=$(shasum "$served" | cut -d' ' -f1)
+run_writer "$served" "unsloth/A:Q4" 8100 k Splash 262144
+expect "an agreeing served window writes nothing — byte-identical" \
+	"$(shasum "$served" | cut -d' ' -f1)" "$before"
+says "…and says so" "untouched"
+
+rowless="$t/rowless.json"
+write_fixture "$rowless" "{'Splash':{'baseUrl':'http://localhost:8100/v1','apiKey':'k','models':[{'id':'someone/else'}]}}"
+before=$(shasum "$rowless" | cut -d' ' -f1)
+run_writer "$rowless" "unsloth/A:Q4" 8100 k Splash 262144
+expect "a served id no row names creates NOTHING" \
+	"$(shasum "$rowless" | cut -d' ' -f1)" "$before"
+says "…it is a note, never a new row" "no row for 'unsloth/A:Q4'"
+
+# The served-window path never creates a provider either — step 1 is the party
+# that builds the floor; a missing provider post-up is a note.
+noprovider="$t/noprovider.json"
+write_fixture "$noprovider" "{'Other':{'baseUrl':'http://localhost:8200/v1','apiKey':'k','models':[{'id':'x'}]}}"
+before=$(shasum "$noprovider" | cut -d' ' -f1)
+run_writer "$noprovider" "unsloth/A:Q4" 8100 k Splash 262144
+expect "a missing provider on the served path creates NOTHING" \
+	"$(shasum "$noprovider" | cut -d' ' -f1)" "$before"
+says "…it is a note" "no provider for :8100"
 
 echo
 [ $fail -eq 0 ] && echo "ALL PASS" || echo "FAILED"
