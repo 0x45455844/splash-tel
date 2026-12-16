@@ -1,9 +1,9 @@
 #!/bin/sh
 # tests/tel-schema.sh — the schema gate: the common telemetry schema's validator is
-# green against the three recorded fixtures, and it FAILS when it should — a
-# broken path, a dropped mapping, and a stale ABSENT (an engine that grew the
-# metric without the schema moving) each turn the validator red. No engine, no
-# server: the fixtures are the surfaces.
+# green against the recorded splash surfaces, and it FAILS when it should — a
+# broken path, a dropped mapping, and a stale ABSENT (a surface that grew the
+# metric while the schema declares it absent) each turn the validator red. No
+# engine, no server: the fixtures are the surfaces.
 
 set -u
 
@@ -35,7 +35,7 @@ PY
 V() { root=$repo; if [ $# -ge 1 ]; then root=$1; shift; fi; python3 "$scratch/run.py" "$repo" "$root" "$@"; }
 
 echo "== the validator is green against the recorded fixtures =="
-out=$(V 2>&1) && ok "all three engines: coverage-or-ABSENT on every field" \
+out=$(V 2>&1) && ok "splash: coverage-or-ABSENT on every field" \
                || bad "validator red on the recorded fixtures: $out"
 
 echo "== splash's /metrics companion is recorded Prometheus text =="
@@ -70,17 +70,24 @@ python3 "$scratch/drop.py" "$repo" >/dev/null 2>&1 \
     || ok "ttft_ms unmapped: red"
 
 echo "== a stale ABSENT turns the validator red =="
-rm -rf "$scratch/mut2"; cp -R "$repo/fixtures" "$scratch/mut2"
-python3 - "$scratch/mut2/kapi_status_busy.json" <<'PY'
-import json, sys
-p = sys.argv[1]
-d = json.load(open(p))
-d["engine"]["ttft_ms"] = {"p50": 12.0}   # kapitsa grew TTFT; the schema must notice
-json.dump(d, open(p, "w"))
+cat >"$scratch/absent.py" <<'PY'
+import importlib.machinery, importlib.util, sys
+sys.dont_write_bytecode = True
+spec = importlib.util.spec_from_file_location("tel_schema", sys.argv[1] + "/tel_schema.py")
+mod = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(mod)
+# Declare ttft_ms ABSENT although splash's /status serves it: the near-key
+# scan must catch the fixture growing the very key the schema disclaims.
+mod.ENGINES["splash"]["map"]["ttft_ms"] = {"absent": "synthetic stale ABSENT",
+                                           "near": ["ttft"]}
+findings = mod.check("splash")
+for f in findings:
+    print("FINDING:", f)
+sys.exit(0 if not findings else 1)
 PY
-V "$scratch/mut2" kapitsa >/dev/null 2>&1 \
-    && bad "kapitsa growing a ttft key passed under the ABSENT declaration" \
-    || ok "engine grew ttft_ms while the field says ABSENT: red"
+python3 "$scratch/absent.py" "$repo" >/dev/null 2>&1 \
+    && bad "a stale ABSENT over a key the fixture serves passed" \
+    || ok "fixture serves ttft_ms while the map says ABSENT: red"
 
 echo
 [ $fails -eq 0 ] && echo "ALL PASS" || echo "FAILURES"
