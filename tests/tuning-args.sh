@@ -25,13 +25,12 @@
 # and dies, the "ready" server is a python stub, everything runs against a
 # throwaway HOME and a spare port (override with SPLASH_TEST_PORT=).
 #
-# The per-box value file is part of the contract now (tune.local: the file wins
-# over the exported environment, and a line that does not parse is a refusal to
+# The per-box value file is part of the contract now (tune.local: a non-empty
+# export beats the file line — the env tier is this run's ask, the file the
+# standing default beneath it, dykzei's ladder — and a line that does not parse
+# is a refusal to
 # start), and it has NO path override — the script reads `tune.local` next to
-# itself. The one adjudicated exception (dykzei): MAX_CONTEXT — a non-empty
-# export beats the file line, because splash-up resolves the box's ctx table and
-# the explicit CTX through that export; the file is the passive fallback beneath
-# it. So every run here executes a COPY of the script placed in the fixture
+# itself. So every run here executes a COPY of the script placed in the fixture
 # bin, which makes the fixture directory the script's own directory: the file
 # under test is at the DEFAULT path, and a tune.local belonging to the
 # developer's real box cannot impersonate a fixture. That is also what makes the
@@ -226,13 +225,13 @@ tune_file "PLE_MEMORY=4G"
 a=$(mkargs fake-modern "")
 pair "$a" --ple-memory 4G && ok "a file value reaches the engine" || bad "argv: $a"
 a=$(mkargs fake-modern "PLE_MEMORY=8G")
-pair "$a" --ple-memory 4G && ok "the file wins over an exported var (Decided 9)" || bad "the export beat the file: $a"
+pair "$a" --ple-memory 8G && ok "the export wins over the file line" || bad "the file beat the export: $a"
 
-echo "== MAX_CONTEXT is the adjudicated exception (dykzei) =="
+echo "== MAX_CONTEXT follows the same ladder (ctx is a knob like any other) =="
 # The environment is this launch's active hand, tune.local the passive standing
-# file: for MAX_CONTEXT a non-empty export beats the file line; the file fills
-# in only when nothing was exported — the box fallback under the menu's ctx
-# table. Every other knob keeps file-wins-over-export (pinned above).
+# file: a non-empty export beats the file line; the file fills in only when
+# nothing was exported — the box fallback under the menu's ctx table. Every
+# knob shares this ladder (pinned above).
 tune_file "MAX_CONTEXT=420000"
 a=$(mkargs fake-modern "MAX_CONTEXT=262144")
 pair "$a" --max-context 262144 \
@@ -270,15 +269,16 @@ pair "$a" --ple-memory 4G && ok "the last line for a knob wins" || bad "argv: $a
 
 tune_file "PLE_MEMORY="
 a=$(mkargs fake-modern "PLE_MEMORY=8G")
-has "$a" --ple-memory && bad "an empty value did not clear the knob: $a" || ok "an empty value clears the knob, even an exported one"
+pair "$a" --ple-memory 8G && ok "a non-empty export survives an empty file line (env is the strongest ask)" || bad "the empty file line beat the export: $a"
 
 # The boolean is the one knob whose empty value a check could mistake for the
 # typo it guards (an empty EXPORT cannot reach it — the default turns it into 0
-# — so only the file can produce it, and the file documents it as "clears").
+# — so only the file can produce it, and the file spells it as 'not set'
+# beneath any export).
 tune_file "PERSISTENT_CACHE="
 a=$(mkargs fake-modern "PERSISTENT_CACHE=1")
 [ -n "$a" ] && ok "an empty value on the boolean is 'not set', not a refused typo" || bad "start refused for an empty value: $(cat "$t/err")"
-has "$a" --persistent-cache && bad "an empty value did not clear the boolean: $a" || ok "...and the flag is not passed"
+has "$a" --persistent-cache && ok "the exported boolean survives the empty file line" || bad "the empty file line beat the export: $a"
 
 printf 'PLE_MEMORY=4G\r\n' >"$t/bin/tune.local"
 a=$(mkargs fake-modern "")
@@ -421,13 +421,13 @@ MAX_CACHE_DISK=128G
 PLE_MEMORY=4G"
 o=$(ctl_tuning "PLE_MEMORY=8G"); rc=$?
 [ $rc -eq 0 ] && ok "tuning exits 0" || bad "tuning rc=$rc"
-printf '%s\n' "$o" | grep -q "^PLE_MEMORY=4G$" && ok "it prints the value in effect (the file's)" || bad "tuning: $o"
-printf '%s\n' "$o" | grep -q "^PLE_MEMORY=8G$" && bad "it printed the exported value as well: $o" || ok "each knob once, not both spellings"
+printf '%s\n' "$o" | grep -q "^PLE_MEMORY=8G$" && ok "it prints the value in effect (the export's)" || bad "tuning: $o"
+printf '%s\n' "$o" | grep -q "^PLE_MEMORY=4G$" && bad "it printed the file value as well: $o" || ok "each knob once, not both spellings"
 printf '%s\n' "$o" | grep -q "^PERSISTENT_CACHE=1$" && ok "and every knob the box sets" || bad "tuning: $o"
 printf '%s\n' "$o" | grep -q "^HOST=" && ok "and it names the bind address too, though no file can set it" || bad "tuning did not print HOST: $o"
 grep -q "$t/bin/tune.local" "$t/terr" && ok "stderr names the file it read" || bad "stderr: $(cat "$t/terr")"
-grep -q "PLE_MEMORY(exported '8G', file '4G')" "$t/terr" \
-    && ok "and says out loud when the file overrode an export" || bad "stderr: $(cat "$t/terr")"
+grep -q "PLE_MEMORY(exported '8G', file '4G' — export wins" "$t/terr" \
+    && ok "and says out loud when the file deferred to the export" || bad "stderr: $(cat "$t/terr")"
 no_tune_file
 ctl_tuning "" >/dev/null
 grep -q "does not exist" "$t/terr" && ok "with no file, it says there is none" || bad "stderr: $(cat "$t/terr")"

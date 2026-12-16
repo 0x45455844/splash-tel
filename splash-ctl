@@ -180,19 +180,19 @@
 #                    reason as models.local: hardware differs per box, so does
 #                    what it runs). One NAME=value per line; blank lines and '#'
 #                    lines skipped, blanks and a trailing CR trimmed, last line
-#                    wins, an empty value clears the knob. NAME is a tuning var
+#                    wins; an empty value clears the knob beneath any export
+#                    (a non-empty export beats the file line either way). NAME is a tuning var
 #                    from the list above, and NOT: the model selectors (MODEL,
 #                    MODEL_DIR, MODEL_LOCAL, MODEL_LIST, MMPROJ — their own files,
 #                    their own format), or the ones that decide WHO CAN REACH THIS
 #                    SERVER (HOST, ALLOWED_HOSTS) — those are the environment's,
 #                    so a one-off `HOST=127.0.0.1 splash-ctl up` never loses to a
-#                    line in a file. Read AFTER the environment, so the file wins
-#                    over an exported var: the file is this box's standing
-#                    decision, an export is one shell's. The one adjudicated
-#                    exception (dykzei): MAX_CONTEXT — a non-empty export
-#                    beats the file: splash-up resolves the box's ctx table and
-#                    the explicit CTX through that export, and the file is the
-#                    passive fallback beneath them. To start without the file
+#                    line in a file. Read AFTER the environment, and a
+#                    non-empty export beats the file line for EVERY knob
+#                    (dykzei's ladder): the export is this run's ask, the
+#                    file the standing default beneath it — flag/env become
+#                    engine flags, the file fills in what nothing asked,
+#                    the engine's own default answers last. To start without the file
 #                    once, edit the line or move the file aside
 #                    (mv tune.local tune.local.off); there is no path override —
 #                    one name, next to the script, is one thing to look at. A line
@@ -297,7 +297,6 @@ STOP_GRACE="${SPLASH_STOP_GRACE:-15}"
 TUNE_FILE="$SPLASH_CTL_DIR/tune.local"
 TUNE_FILE_LINES=0
 TUNE_FILE_BAD=0
-TUNE_OVERRIDES=''
 # File lines that YIELDED to an export — reported, never silent.
 TUNE_DEFERRED=''
 
@@ -346,20 +345,16 @@ apply_tune_local() {
             TUNE_FILE_BAD=$((TUNE_FILE_BAD + 1)); continue
         fi
         eval "old=\${tune_env_$name:-}"
-        # The adjudication (dykzei): the environment is this launch's active
-        # hand, tune.local the passive standing file. For MAX_CONTEXT a
-        # non-empty export beats the file line — the file fills in only when
-        # nothing was exported (the box fallback, under the menu's ctx
-        # table). Every other knob keeps file-wins-over-export verbatim.
-        if [ "$name" = "MAX_CONTEXT" ] && [ -n "$old" ]; then
+        # The ladder (dykzei): the environment is this launch's active hand,
+        # tune.local the passive standing file. A non-empty export beats the
+        # file line for EVERY knob — the file fills in only when nothing was
+        # exported (the box fallback, under the menu's ctx table).
+        if [ -n "$old" ]; then
             TUNE_DEFERRED="$TUNE_DEFERRED $name(exported '$old', file '$value' — export wins: env active, file passive)"
             continue
         fi
         eval "$name=\$value"
         TUNE_FILE_LINES=$((TUNE_FILE_LINES + 1))
-        if [ -n "$old" ] && [ "$old" != "$value" ]; then
-            TUNE_OVERRIDES="$TUNE_OVERRIDES $name(exported '$old', file '$value')"
-        fi
     done < "$TUNE_FILE"
     return 0
 }
@@ -994,10 +989,9 @@ do_up() {
     echo "starting $engine serve --model $MODEL${model_dir:+ --model-dir \"$model_dir\"}${mmproj:+ --mmproj \"$mmproj\"} --port $PORT ..."
     # The values the engine is about to be handed, on the same screen as the
     # model line: a knob that is set but never passed is how a tuning section
-    # becomes fiction, and the file winning over an export is worth one line.
+    # becomes fiction, and a file line yielding to an export is worth one line.
     tl=$(tuning_pairs | tr '\n' ' ')
     [ -n "$tl" ] && echo "tuning: ${tl% }"
-    [ -n "$TUNE_OVERRIDES" ] && echo "tuning: $TUNE_FILE overrides the exported environment:$TUNE_OVERRIDES"
     [ -n "$TUNE_DEFERRED" ] && echo "tuning: $TUNE_FILE lines deferred to the export:$TUNE_DEFERRED"
     mkdir -p "$LOG_DIR"
     # Positional parameters, not one argument string: a local model directory
@@ -1145,7 +1139,6 @@ do_tuning() {
     else
         echo "file   none ($TUNE_FILE does not exist)" >&2
     fi
-    [ -z "$TUNE_OVERRIDES" ] || echo "note   the file overrode exported env:$TUNE_OVERRIDES" >&2
     [ -z "$TUNE_DEFERRED" ] || echo "note   the file deferred to the export:$TUNE_DEFERRED" >&2
     return 0
 }
