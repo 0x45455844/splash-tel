@@ -180,8 +180,10 @@
 #                    reason as models.local: hardware differs per box, so does
 #                    what it runs). One NAME=value per line; blank lines and '#'
 #                    lines skipped, blanks and a trailing CR trimmed, last line
-#                    wins; an empty value clears the knob beneath any export
-#                    (a non-empty export beats the file line either way). NAME is a tuning var
+#                    wins; a non-empty export beats the file line either way,
+#                    so an empty file line spells 'not set' beneath an export
+#                    and clears the knob to the engine default when nothing
+#                    was exported. NAME is a tuning var
 #                    from the list above, and NOT: the model selectors (MODEL,
 #                    MODEL_DIR, MODEL_LOCAL, MODEL_LIST, MMPROJ — their own files,
 #                    their own format), or the ones that decide WHO CAN REACH THIS
