@@ -2,12 +2,12 @@
 # tests/splash-up-args.sh — splash-up reads its arguments before it acts, and
 # only acts on them at the end.
 #
-# Gates for roadmap ids SU1, SU2 and SU4. `splash-up --help` used to run the whole
+# Gates for the help, lock, and session rules. `splash-up --help` used to run the whole
 # launch: mint a key, re-point this box's models.json row, and RESTART the engine
 # when the resident model was not the one it resolved — and only then hand the
 # flag to pi. Asking how to use the launcher was the thing that ran it.
 #
-# SU4 is the other half: the script ended in `exec pi`, so the everyday command
+# The session rule is the other half: the script ended in `exec pi`, so the everyday command
 # for "bring this engine up" bundled a session nobody asked for. Now the
 # PRESENCE of an argument is the request for a session: no arguments means stop
 # once the engine is verified (and print the `pi` line that would start one), any
@@ -58,7 +58,7 @@ case "$1" in
         # Honest key store, the way the real one splits the two forms: `key`
         # MINTS, `key --show` reads and exits 1 when there is no file — it
         # never generates. A fixture whose --show always answers cannot express
-        # the SU5b event: an engine up while the key file is ABSENT.
+        # the refusing-port event: an engine up while the key file is ABSENT.
         kf="$HOME/Library/Application Support/Splash/api-keys/${PORT:-8100}"
         if [ "${2:-}" = "--show" ]; then
             [ -s "$kf" ] || exit 1
@@ -98,7 +98,7 @@ cat >"$box/bin/curl" <<'EOF'
 # alone — and a fixture whose "is it up?" is "is the lock there?" cannot see it.
 #
 # The /status read needs the HTTP CODE, not just the body — 401 is a REFUSAL
-# and "nobody home" is a different event (SU5b) — so the launcher asks with
+# and "nobody home" is a different event — so the launcher asks with
 # curl's own body/code split, which this fake implements:
 #   -o FILE     the body goes to FILE
 #   -w FORMAT   FORMAT goes to stdout with %{http_code} replaced
@@ -237,7 +237,7 @@ verbs | grep -q '^restart ' && bad "RESTARTED a running engine nobody asked to s
 [ "$(row_id)" = "$LIVE_MODEL" ] && ok "the models.json row names what is actually resident, not the box default" \
                                 || bad "row id is $(row_id), expected $LIVE_MODEL"
 sampling_kept && ok "hand-authored sampling survived the launch" || bad "sampling was dropped"
-[ ! -f "$box/pi.log" ] && ok "SU4: a launch with NO arguments issues no pi verb — it stops at the engine" \
+[ ! -f "$box/pi.log" ] && ok "a launch with NO arguments issues no pi verb — it stops at the engine" \
                        || bad "pi ran on a no-argument launch: $(tr '\n' ' ' <"$box/pi.log")"
 case "$out" in *"pi --provider Splash --model '$LIVE_MODEL'"*) ok "and it prints the pi line that would start the session";; *) bad "no pi line printed: $out";; esac
 
@@ -278,7 +278,7 @@ verbs | grep -q '^restart ' && bad "RESTARTED a live engine because a lock file 
                                 || bad "row id is $(row_id), expected $LIVE_MODEL"
 
 echo "== a stale lock does not outrank what the engine says it serves =="
-# SU2: the lock is a file some launch left behind, and nothing re-writes it when
+# The stale-lock rule: the lock is a file some launch left behind, and nothing re-writes it when
 # the engine changes what it holds. Read first, it agreed with itself and lost:
 # no restart verb, and the models.json row re-pointed at a model the engine
 # never served, so pi declared a weight that is not resident. The engine is the
@@ -294,7 +294,7 @@ verbs | grep -q '^restart ' && bad "RESTARTED on a lock/engine disagreement nobo
                                 || bad "row id is $(row_id), expected the engine's $LIVE_MODEL (the lock said $LOCK_STALE_MODEL)"
 
 echo "== an engine that REFUSES our key is refused, not 'nothing resident' =="
-# SU5b's event: a server started by hand, or one launched before its key file
+# The refusing-port event: a server started by hand, or one launched before its key file
 # existed — the port answers /status and 401s the ask (here: the empty bearer,
 # because the key file is absent). That is NOT "nothing is running": resolving
 # the box default off it re-points this box's models.json row at a model the
@@ -319,7 +319,7 @@ verbs | grep -q '^up ' && bad "handed out an up verb on a refused port: $(verbs 
 echo "== a refusal is not every other wrong answer: 403 refuses, 500 does not =="
 # The two verdicts must not collapse into each other at either edge. 403 is a
 # refusal too; a 500 is an engine that ANSWERED without naming itself — that is
-# UNANSWERED, and it keeps the lock fallback, or the SU1 accident comes back
+# UNANSWERED, and it keeps the lock fallback, or the restart accident comes back
 # wearing a status code.
 live_up "$LIVE_MODEL"
 seed_models_json
@@ -333,7 +333,7 @@ seed_models_json
 printf 'stale-box-key\n' >"$box/home/Library/Application Support/Splash/api-keys/$PORT"
 out=$(export FAKE_STATUS_MODEL="$LIVE_MODEL" FAKE_STATUS_PORT="$PORT" FAKE_STATUS_KEY="deadbeefdeadbeefdeadbeefdeadbeef" FAKE_STATUS_CODE=500; run); rc=$?
 case "$out" in *REFUSED*) bad "a 500 was called a refusal — the verdicts collapsed: $out";; *) ok "a 500 is not a refusal";; esac
-case "$out" in *"keeping it"*) ok "and it keeps the lock fallback (the SU1 accident stays prevented)";; *) bad "500 lost the lock fallback: $out";; esac
+case "$out" in *"keeping it"*) ok "and it keeps the lock fallback (the restart accident stays prevented)";; *) bad "500 lost the lock fallback: $out";; esac
 verbs | grep -q '^restart ' && bad "RESTARTED on a 500 + lock: $(verbs | tr '\n' ';')" || ok "no restart verb on the 500"
 rm -f "$box/home/Library/Application Support/Splash/api-keys/$PORT"
 
@@ -352,7 +352,7 @@ verbs | grep -q '^restart ' && bad "RESTARTED the refusing engine on a lock's gu
 
 echo "== an engine that answers with NO key is kept, not refused =="
 # The empty-bearer ask must not collapse into REFUSED: a server started without
-# a key answers it, and SU2's rule — the engine answers for its own model —
+# a key answers it, and the rule — the engine answers for its own model —
 # still applies. A fixture that refused every keyless ask would die here.
 no_live
 seed_models_json
@@ -392,13 +392,13 @@ PORT=8100
 
 echo
 echo "== the /status call asks ITS port, not 8100 =="
-# /status is asked FIRST (SU2) and the lock answers only when nothing does, so this
+# /status is asked FIRST and the lock answers only when nothing does, so this
 # call is the primary read and its port is the fence: hardcoding 8100 into the
 # `key --show` argument and the /status URL passed every assertion while the fake
 # answered any port. The no-lock groups this fence was written against ran on 8100;
 # this one runs on 8201, so a hardcoded port now fails here. On a real second port
-# that mutation reads ANOTHER engine's model and restarts this one onto it — F1's
-# accident, off the default port.
+# that mutation reads ANOTHER engine's model and restarts this one onto it — the
+# port-hardcoding accident, off the default port.
 PORT=8201
 rm -f "$runtime"/serve-*.lock
 seed_models_json
@@ -438,7 +438,7 @@ grep -qx -- "--model" "$box/pi.log" \
     || bad "pi argv: $(tr '\n' ' ' <"$box/pi.log")"
 
 echo "== the launcher does not pick a thinking level =="
-# THINKING is gone (SU4): `pi --thinking ${THINKING:-medium}` on every launch
+# THINKING is gone: `pi --thinking ${THINKING:-medium}` on every launch
 # overrode this session's own thinking setting, and the engine's default is the
 # engine's to declare (its /v1/models `reasoning` object), not this script's to
 # invent. An exported THINKING must change nothing in what pi is handed.

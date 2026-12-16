@@ -1,8 +1,8 @@
 #!/bin/sh
-# tests/tel-adapter.sh — the TN2 gate: splash-tel speaks the schema.
+# tests/tel-adapter.sh — the adapter gate: splash-tel speaks the schema.
 #
 # The adapter (tel_schema.to_common) turns a /status dict into the 14 common
-# fields through the SAME map the TN1 validator pins — value-for-value against
+# fields through the SAME map the schema validator pins — value-for-value against
 # fixtures/splash_status.json — and render() carries the native dashboard AND
 # the common block. Mutations, both ways: a broken mapped path, a changed
 # fixture value, and a render that lost its common block each fail the pins
@@ -39,7 +39,7 @@ st = load("splash_tel", "splash-tel")   # imports tel_schema from ROOT's dir
 ts = st.tel_schema
 status = json.loads((root / "fixtures" / "splash_status.json").read_text())
 
-# The TN1 fixture's recorded values — literals on purpose: the pin is against
+# The recorded fixture's values — literals on purpose: the pin is against
 # the fixture, not against the adapter's own reading of it.
 EXPECTED = {
     "decode_tok_s": 131.6764179,
@@ -70,7 +70,7 @@ def check(name, cond):
 common = ts.to_common(status)
 check("the adapter emits every spine field", sorted(common) == sorted(ts.FIELD_NAMES))
 for field, expected in EXPECTED.items():
-    check(f"{field} = {expected} on the TN1 fixture", common.get(field) == expected)
+    check(f"{field} = {expected} on the recorded fixture", common.get(field) == expected)
 
 out = st.render(status, {})
 check("render carries the native view", out.startswith("== splash ·"))
@@ -91,7 +91,7 @@ for pinned in [
 sys.exit(1 if fails else 0)
 PY
 
-echo "== the adapter + render pin against the TN1 fixture =="
+echo "== the adapter + render pin against the recorded fixture =="
 python3 "$scratch/check.py" "$repo" && ok "all 14 fields and the rendered block" \
     || bad "the pins broke on the unmutated repo"
 

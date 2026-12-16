@@ -2,7 +2,7 @@
 # splash-up — everyday launcher for Splash + pi.
 #
 # One command: make sure the Splash server is up on $PORT (delegated to
-# splash-ctl up, which since SU4 VERIFIES what the port answers for), and keep
+# splash-ctl up, which now VERIFIES what the port answers for), and keep
 # the pi models.json row for this box pointed at what it serves (one row; only
 # its `id` is ever written). Then what happens depends on one thing:
 #
@@ -11,7 +11,7 @@
 #                   what the script is used for day to day: pick the engine,
 #                   with less typing than splash-ctl. Its last act used to be
 #                   `exec pi`, so the launch came bundled with a session that
-#                   was then started again (roadmap SU4).
+#                   was then started again.
 #   any argument  -> exec pi wired to it, with your arguments:
 #                   splash-up --continue
 #
@@ -70,7 +70,7 @@
 # tuning env vars (see `splash-ctl help`); they pass through from splash-up
 # too.
 #   PI_PROVIDER_NAME provider entry in models.json, default Splash
-#   LM_SAMPLER       the LM1 recorder this launcher spawns once the engine is
+#   LM_SAMPLER       the observation recorder this launcher spawns once the engine is
 #                    verified (default $HOME/.pi/scripts/lm-sampler — the
 #                    neutral home, neither engine repo owns it). The sampler
 #                    guards itself (one per engine+port via a lock beside the
@@ -96,7 +96,7 @@
 # WITHOUT TOUCHING ANYTHING: no key, no models.json write, no server verb. This
 # script's first act used to be destructive and its arguments were read last,
 # handed to pi, so `splash-up --help` rewrote this box's models.json row and
-# RESTARTED the engine before any help appeared (roadmap id SU1). For pi's own
+# RESTARTED the engine before any help appeared. For pi's own
 # help, run pi.
 #
 # NOTE: `splash pi` (the launcher's own client) rewrites the Splash provider
@@ -181,10 +181,10 @@ done
 SPLASH_CTL_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 
 # What this port ANSWERS about its model, as three verdicts — the same
-# separation splash-ctl's verification makes (SU3): a REFUSAL means something
+# separation splash-ctl's verification makes: a REFUSAL means something
 # IS there and our key is not its key, which is not the event "nobody home".
 # Folding the two together is what let a hand-started engine read as "nothing
-# resident" and get restarted onto the box default (SU5b).
+# resident" and get restarted onto the box default.
 #   0  id on stdout — the engine answered for a model
 #   1  REFUSED      — 401/403 from /status
 #   2  UNANSWERED   — no connection, no /status, unparseable body, no model row
@@ -226,7 +226,7 @@ if isinstance(m, str):
 # knows what it holds, so /status is asked FIRST and the lock answers only on
 # UNANSWERED. The lock is a file some launch left behind and nothing re-writes
 # it when the engine changes what it holds, so a lock naming a weight the
-# engine no longer serves used to read as that weight (SU2). Under a REFUSAL
+# engine no longer serves used to read as that weight. Under a REFUSAL
 # the lock gets NO vote: a file cannot name the engine that will not identify
 # itself, and acting on the file's guess is how the launcher restarts an engine
 # it never verified. The lock still earns its place on UNANSWERED: readiness is
@@ -248,7 +248,7 @@ live_model() {
 # not flow into a default. Downstream of this point the box default would
 # re-point this box's models.json row at a model the answering engine never
 # served, and step 2 would restart the engine that answered — the accident
-# SU5b names. The answer is reused by the no-tty resolution below; step 2
+# this ask-first order prevents. The answer is reused by the no-tty resolution below; step 2
 # re-reads, because a user thinking at the menu is time in which the port can
 # change hands.
 resident=$(live_model); resident_rc=$?
@@ -353,7 +353,7 @@ fi
 # splash-ctl reads MODEL from the environment (its own default otherwise); a
 # picked-but-unexported MODEL would silently come back as splash-ctl's default.
 export MODEL
-# THINKING is gone (SU4): it was a pi flag this launcher invented, and passing
+# THINKING is gone: it was a pi flag this launcher invented, and passing
 # `--thinking medium` on every launch overrode whatever this box's pi settings
 # and the model's models.json declaration say. The engine's own default is
 # declared by the engine (its /v1/models `reasoning` object), not by a script
@@ -554,7 +554,7 @@ printf '%s\n' "$WRITER_PY" | python3 - "$MODELS_JSON" "$MODEL" "$PORT" "$KEY_REF
 #
 # Ask first, THEN choose the verb. This used to call `up` unconditionally and
 # decide the switch afterwards, which only worked because `up` was a liar about
-# what the port served: since SU4 it refuses when the port answers for another
+# what the port served: it now refuses when the port answers for another
 # id, so calling it on a port that serves someone else — exactly when a switch is
 # what was asked for — would print a refusal this script then contradicted with a
 # restart. Nothing resident: start it. Something else resident: a switch is a
@@ -633,7 +633,7 @@ else
     echo "splash-up: note — /status carried no maximum_context_tokens; models.json row untouched" >&2
 fi
 
-# --- LM1: the observation recorder rides the engine --------------------------
+# --- The observation recorder rides the engine -------------------------------
 # The ruling: the sampler is local to the *-up runs — this is the spawn, and
 # the only thing on this box's splash side that spawns it. It fires on every
 # verified up, including the common no-op: the sampler guards itself (a lock
@@ -650,15 +650,15 @@ if [ -x "$LM_SAMPLER" ]; then
     ( nohup "$LM_SAMPLER" --engine splash --port "$PORT" \
         >>"$LM_RECORDER_DIR/sampler.log" 2>&1 & )
 else
-    echo "splash-up: note — $LM_SAMPLER not found; LM1 recorder not spawned (engine unaffected)" >&2
+    echo "splash-up: note — $LM_SAMPLER not found; recorder not spawned (engine unaffected)" >&2
 fi
 
 # --- 3. With arguments: exec pi on it. Without: stop at the engine. ---------
 #
-# SU4: the launch used to end in a session nobody asked for. No arguments means
+# The launch used to end in a session nobody asked for. No arguments means
 # "bring this engine up on this port with this model" — the short spelling of
 # `splash-ctl up` that also fixes the models.json row — and it is over once the
-# engine is verified. Arguments ARE the request for a session, so P3's conductor
+# engine is verified. Arguments ARE the request for a session, so the conductor
 # still builds the delegate's launch line out of pi flags (`-p`, `--tools`,
 # `--extension`, `--no-mcp`) and hands them here.
 if [ "$#" -eq 0 ]; then

@@ -1,7 +1,7 @@
 #!/bin/sh
 # tests/splash-ctl-up.sh — `up` claims success only for the engine it verified.
 #
-# Gate for roadmap id SU4. `do_up()`'s only success test used to be a keyless
+# Gate for the up verification. `do_up()`'s only success test used to be a keyless
 # `GET /ready` — "does this port answer" — and it never asked "does it answer
 # for the model I was told to serve"; its own child was checked with `kill -0`
 # only on the NOT-ready branch. Live, a `kill -9` left the 27B loading on
@@ -17,7 +17,7 @@
 # or ~/Library/Logs/splash: HOME points into the fixture and SPLASH_CMD at a
 # fake launcher.
 #
-# The last group gates roadmap id WB2 and is about `stop`, not `up`: it needs a
+# The last group gates the stop-grace guard and is about `stop`, not `up`: it needs a
 # LIVE pid to point a bad SPLASH_STOP_GRACE at, and the holder this file already
 # builds is exactly that. It is here rather than in a file of its own because the
 # fixture is the expensive part, and one engine-shaped server that drifts between
@@ -118,7 +118,7 @@ case "${FAKE_CHILD_MODE:-refuse}" in
         if [ -n "${FAKE_CHILD_LIFE:-}" ]; then
             # The POST-READY crash: the port answers, and then the process `up`
             # started dies. Serve mode otherwise execs, so the child could never
-            # die on its own and that path was untestable (R2-F1).
+            # die on its own and that path was untestable.
             python3 "$FAKE_ENGINE" "$@" & eng=$!
             sleep "$FAKE_CHILD_LIFE"
             kill -KILL "$eng" 2>/dev/null
@@ -161,7 +161,7 @@ wait_port_closed() {
 
 # hold <model> <key> [gate] [models] [ready-blocked-pidfile] — put a fake engine
 # on the port. SIGNAL_LOG (when exported) makes it RECORD the stop signals it
-# gets — see fake_engine.py --signal-log, and the WB2 group for why a backgrounded
+# gets — see fake_engine.py --signal-log, and the stop-grace group for why a backgrounded
 # child needs that flag to see SIGINT at all.
 hold() {
     rm -f "$scratch/held.pid"
@@ -249,7 +249,7 @@ grep -q "key=$OUR_KEY" "$box/child.log" \
 stop_child
 
 group "an already-ready port held by ANOTHER id is not a success"
-# The SU4 fixture proper: the port answers /ready (no key needed) AND
+# The verification fixture proper: the port answers /ready (no key needed) AND
 # /v1/models — for somebody else's weights. `up` must print no ready line, and
 # must not "fix" it by restarting: that engine is not this launch's to switch.
 export MODEL="$OURS"
@@ -270,7 +270,7 @@ case "$out" in *"starting fake-splash"*) bad "it started a second engine on a he
 release
 
 group "REFUSED is not UNANSWERED: a port that will not authenticate"
-# SU3's distinction, on the success test: the engine IS there and answering, and
+# The refusal distinction, on the success test: the engine IS there and answering, and
 # our key is not its key — a server started by hand, or one launched before its
 # key file existed. Calling that "nothing answered" sends the caller to start
 # another engine onto a live port.
@@ -281,11 +281,11 @@ echo "$out" | tail -2 | sed 's/^/  | /'
 [ "$rc" -ne 0 ] && ok "exit non-zero ($rc)" || bad "exit 0 on a port that refuses our key: $out"
 case "$out" in *"server ready on :$PORT"*) bad "printed a success line it cannot verify";; *) ok "no success line";; esac
 case "$out" in *refus*) ok "says it was REFUSED (not 'nobody is there')";; *) bad "does not name the refusal: $out";; esac
-case "$out" in *"did not answer /v1/models"*) bad "called a refusal 'unanswered' — the SU3 conflation";; *) ok "does not conflate refusal with an empty port";; esac
+case "$out" in *"did not answer /v1/models"*) bad "called a refusal 'unanswered' — the conflation";; *) ok "does not conflate refusal with an empty port";; esac
 held_alive && ok "still no restart verb" || bad "up touched the foreign engine"
 release
 
-group "splash-up on a refusing port: refused, with no default and no verb (SU5b)"
+group "splash-up on a refusing port: refused, with no default and no verb"
 # The gate, on a REAL socket: the engine answers /status and 401s the ask while
 # the key file is ABSENT (a server started by hand, or one launched before its
 # key file existed). splash-up's own reads used to fold that refusal into
@@ -337,13 +337,13 @@ release
 # And the body that PARSES but is shaped unexpectedly (`{"data": ["a string"]}`):
 # the same verdict, and it must not arrive wearing the refusal's clothes. A
 # mislabelled REFUSED tells the caller a live engine holds this port with the wrong
-# key — the one answer that sends it to go and stop somebody's server (R1-F3).
+# key — the one answer that sends it to go and stop somebody's server.
 hold "" "$OUR_KEY" "" badrow
 out=$(run); rc=$?
 echo "$out" | tail -1 | sed 's/^/  | /'
 [ "$rc" -ne 0 ] && ok "exit non-zero with an unusable row ($rc)" || bad "exit 0 with an unusable row: $out"
 case "$out" in *"did not answer /v1/models with a model id"*) ok "an unexpected row shape is UNANSWERED";; *) bad "unexpected verdict for a bad row: $out";; esac
-case "$out" in *refus*) bad "an unexpected row shape was reported as a REFUSAL (R1-F3)";; *) ok "...and not as a refusal";; esac
+case "$out" in *refus*) bad "an unexpected row shape was reported as a REFUSAL";; *) ok "...and not as a refusal";; esac
 release
 
 group "the incident: the child dies behind an ANSWERING port"
@@ -356,7 +356,7 @@ group "the incident: the child dies behind an ANSWERING port"
 # NOT timed, and that is the point of the pidfile: the fake engine holds /ready at
 # 503 while the child's pid is alive, so the port can only turn ready once the
 # child is gone. The poll-timed version of this group had a 0.5 s margin and could
-# fail on correct code on a slow box (R1-F2).
+# fail on correct code on a slow box.
 export MODEL="$OURS" FAKE_CHILD_MODE=refuse FAKE_CHILD_LIFE=0.3
 child_pidfile=$scratch/child.pid; rm -f "$child_pidfile"
 export FAKE_CHILD_PIDFILE="$child_pidfile"
@@ -365,7 +365,7 @@ export FAKE_CHILD_GATE="$gate"
 hold "$THEIRS" "$OUR_KEY" "$gate" "" "$child_pidfile"
 out=$(run); rc=$?
 echo "$out" | tail -5 | sed 's/^/  | /'
-[ "$rc" -ne 0 ] && ok "exit non-zero ($rc)" || bad "exit 0 — the SU4 lie is still standing: $out"
+[ "$rc" -ne 0 ] && ok "exit non-zero ($rc)" || bad "exit 0 — the keyless-/ready lie is still standing: $out"
 case "$out" in *"server ready on :$PORT"*) bad "printed the ready line for a port its dead child never served";; *) ok "no success line";; esac
 case "$out" in *"is gone"*) ok "says its own child is gone";; *) bad "never mentioned the dead child: $out";; esac
 case "$(log_text)" in *"already serving"*) ok "the child's refusal was in the log the whole time";; *) bad "no refusal in the log";; esac
@@ -395,7 +395,7 @@ group "a ready server is managed with no engine in PATH"
 # nothing. Resolving it before the ready check refused a working box: server up on
 # the port, `splash` no longer resolvable, and `up` exited 1 on a port it had not
 # touched — the false-refusal shape, where the cost is a box that works and a
-# caller that cannot use it (R1-F4).
+# caller that cannot use it.
 export MODEL="$OURS"
 unset FAKE_CHILD_MODE FAKE_CHILD_LATE FAKE_CHILD_PIDFILE
 hold "$OURS" "$OUR_KEY"
@@ -427,7 +427,7 @@ group "an engine that dies after /ready, while the launcher is still waiting"
 # The grace window is exactly where a post-ready crash shows up: the port answered
 # /ready and never answers /v1/models. The report must name the death it can see
 # (with the log tail) rather than blame the port, and it must not sit out the whole
-# 15 s to find that out (R2-F1).
+# 15 s to find that out.
 export MODEL="$OURS" FAKE_CHILD_MODE=serve FAKE_CHILD_LATE=999 FAKE_CHILD_LIFE=3
 t_crash=$(date +%s)
 out=$(run); rc=$?
@@ -459,7 +459,7 @@ release
 
 group "nobody named a model: no ask, so nothing to refuse"
 # `up` with no MODEL resolves one from the runtime lock. That is an inference,
-# not a request, and a lock that disagrees with the engine (SU2's row) must not
+# not a request, and a lock that disagrees with the engine must not
 # turn a plain `up` on a healthy server into a failure. What gets printed is the
 # engine's answer, not the lock's.
 printf '{"pid": 4242, "model": "old/LockSaysThis:V1", "port": %s}\n' "$PORT" >"$runtime/serve-$PORT.lock"
@@ -474,7 +474,7 @@ rm -f "$runtime/serve-$PORT.lock"
 release
 
 group "a padded SPLASH_STOP_GRACE is refused BEFORE any signal lands"
-# WB2. STOP_GRACE feeds two expressions that do not read a number the same way:
+# The grace guard. STOP_GRACE feeds two expressions that do not read a number the same way:
 # `$(( STOP_GRACE + 45 ))` reads `015` as OCTAL 13 while `[ $i -eq "$STOP_GRACE" ]`
 # reads it as DECIMAL 15 (both verified on this box, /bin/sh), so a padded value
 # puts SIGKILL two seconds off the SIGTERM bound; and `018` is not a number in
@@ -545,7 +545,7 @@ out=$(run_stop 2); rc=$?
 echo "$out" | tail -3 | sed 's/^/  | /'
 [ "$rc" -eq 0 ] && ok "grace 2: exit 0 (rc=$rc)" || bad "a valid grace was refused: $out"
 case "$out" in *"stopping pid $held"*) ok "it stopped the pid that holds the port";; *) bad "did not name the live pid: $out";; esac
-case "$out" in *"stopped in"*) ok "prints the stop duration (WB1 reads it)";; *) bad "no duration line: $out";; esac
+case "$out" in *"stopped in"*) ok "prints the stop duration";; *) bad "no duration line: $out";; esac
 case "$out" in *"drain  "*) ok "and the write-behind note, which the next start's log is read against";; *) bad "no drain note: $out";; esac
 grep -q "^sig 2 " "$siglog" 2>/dev/null \
     && ok "the engine recorded SIGINT — a valid grace reaches the first signal" \
@@ -554,7 +554,7 @@ held_alive && bad "the engine survived a valid stop" || ok "the engine is gone"
 port_free || bad "port still occupied after a clean stop"
 [ -f "$pidfile" ] && bad "pid file left behind" || ok "pid file removed"
 
-# WB1's other half, pinned as a shape: TERM waits for GRACE, so a stop whose
+# The no-escalation shape, pinned: TERM waits for GRACE, so a stop whose
 # SIGINT ran to the engine's own clean stop must report NO escalation.
 sig=$(cat "$siglog" 2>/dev/null | tr '\n' ' ')
 case "$out" in *"escalated"*) bad "a stop that finished in the window reported escalation ($sig): $out";; *) ok "no escalation reported for an in-window stop";; esac

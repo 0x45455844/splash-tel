@@ -314,7 +314,7 @@ case "|$a|" in *"|--mmproj|"*) bad "carried a projector onto other weights: $a";
 
 echo "== a ready server is a no-op, MODEL_DIR or not =="
 # The stub answers /v1/models for the model the run asks for, on this box's key.
-# `up` on a ready server now VERIFIES what is served (roadmap SU4) instead of
+# `up` on a ready server now VERIFIES what is served instead of
 # trusting a keyless /ready: a stub that only answers /ready reads as a port that
 # will not authenticate, and this group would be testing the verification
 # instead of the no-op it means to pin. tests/fake_engine.py is the shared stub

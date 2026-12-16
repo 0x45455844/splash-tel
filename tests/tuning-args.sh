@@ -434,7 +434,7 @@ grep -q "does not exist" "$t/terr" && ok "with no file, it says there is none" |
 
 echo "== a ready server is a no-op, bad tuning or not =="
 # The stub answers /v1/models for the model this run asks for, on this box's
-# key: `up` on a ready server now VERIFIES what is served (roadmap SU4) instead
+# key: `up` on a ready server now VERIFIES what is served instead
 # of trusting a keyless /ready, so a /ready-only stub would make this group test
 # the verification rather than the start-path rule it pins.
 ready_key=ready-fake-key

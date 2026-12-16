@@ -1,5 +1,5 @@
 #!/bin/sh
-# tests/lm-sampler-spawn.sh — the LM1 T2b gate: splash-up spawns the recorder.
+# tests/lm-sampler-spawn.sh — the recorder-spawn gate: splash-up spawns the recorder.
 #
 # The ruling: the sampler is local to the *-up runs. splash-up is the splash
 # side's spawn — once the engine is verified, the sampler is spawned detached,

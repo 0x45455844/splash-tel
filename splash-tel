@@ -6,7 +6,7 @@ Polls /status (and can dump /metrics) and renders a compact dashboard:
   - actual and governor memory, KV pages, TTFT/ITL percentiles
   - draft acceptance, queue/admission state, request counts
 
-The render path carries BOTH views (TN2): the native dashboard above, then the
+The render path carries BOTH views: the native dashboard above, then the
 columnar block of the common telemetry schema (tel_schema.py's spine) — the
 adapter is tel_schema.to_common, the same map the validator pins, so the two
 can never drift.

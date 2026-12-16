@@ -209,9 +209,9 @@ out=$(PI_CODING_AGENT_DIR="$t/pi" sh "$ctl" key --list 2>&1)
 printf '%s\n' "$out" | grep -q "^--help	STRAY + BROKEN" \
     && ok "an unreferenced pre-rule file is STRAY + BROKEN" || bad "unreferenced bad name: $out"
 
-# models.json is user-editable (R1-F1): a provider that is not a dict is a
+# models.json is user-editable: a provider that is not a dict is a
 # typo, and the census must ANSWER, not traceback. And a pre-rule file can
-# reference a name the rule now rejects (R1-F2): MISSING must not recommend a
+# reference a name the rule now rejects: MISSING must not recommend a
 # command this same script refuses to run.
 rm -rf "$HOME/Library"   # MISSING needs a name with NO file: the block above left two
 cat >"$t/pi/models.json" <<'EOF'
@@ -226,7 +226,7 @@ out=$(PI_CODING_AGENT_DIR="$t/pi" sh "$ctl" key --list 2>&1); rc=$?
     || bad "hostile models.json: rc=$rc $out"
 case "$out" in *"key --help mints it"*) bad "suggests a command the rule rejects: $out";; *) ok "no mint suggestion for a name the rule rejects"; esac
 
-# (R2-N1) and the WHOLE providers value being a non-dict — .items() would
+# The WHOLE providers value being a non-dict is the same class: .items() would
 # raise and the census would crash instead of answering.
 printf '%s\n' '{ "providers": "not-a-dict" }' >"$t/pi/models.json"
 out=$(PI_CODING_AGENT_DIR="$t/pi" sh "$ctl" key --list 2>&1); rc=$?

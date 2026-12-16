@@ -192,7 +192,7 @@ grep -q "NAMED $HB" "$t/home/Library/Logs/splash/hygiene.log" \
 grep -q "human-deleted" "$t/home/Library/Logs/splash/hygiene.log" \
     && ok "row is marked human-deleted" || bad "no human marker"
 
-# The broader contract (R1-F1): --delete reclaims a KEEP generation when a
+# The broader contract: --delete reclaims a KEEP generation when a
 # human names it — the row must not claim a verdict the deletion didn't use.
 out5=$(run_ctl hygiene --delete "$HC" 2>&1); rc5=$?
 [ $rc5 -eq 0 ] && ok "--delete reclaims a KEEP generation when named" || bad "--delete on KEEP rc=$rc5"

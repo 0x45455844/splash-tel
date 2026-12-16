@@ -728,7 +728,7 @@ PYEOF
 }
 
 # What this port ANSWERS FOR, authenticated. Three answers, and the last two are
-# different events (roadmap SU3): a refusal means something IS there and our key
+# different events: a refusal means something IS there and our key
 # is not its key, which is not the same as nobody home.
 #   0  id on stdout — the engine answered for a model
 #   1  REFUSED     — 401/403, or no key file to ask with
