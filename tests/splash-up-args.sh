@@ -37,7 +37,7 @@ bad() { echo "  FAIL $*" >&2; fails=$((fails + 1)); }
 BOX_DEFAULT="a/BoxDefault:V1"
 LIVE_MODEL="b/LiveResident:V2"
 LOCK_STALE_MODEL="c/StaleLock:V9"
-STOCK_UNUSED="unsloth/Qwen3.8-27B-GGUF:UD-Q6_K_XL"
+STOCK_UNUSED="unsloth/Qwen3.8-27B-GGUF:UD-Q8_K_XL"
 
 box=$scratch/box
 runtime="$box/home/Library/Application Support/Splash/runtime"

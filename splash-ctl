@@ -77,7 +77,7 @@
 #   MODEL            HF repo id; unset -> the model this port last served
 #                    (the engine's runtime lock), else the first entry of
 #                    models.list next to the script (this box's default),
-#                    else huihui-ai/Huihui-Qwen3.8-27B-abliterated-GGUF:UD-Q6_K_XL
+#                    else unsloth/Qwen3.8-27B-GGUF:UD-Q8_K_XL
 #   MODEL_DIR        absolute directory of local weights to serve instead of
 #                    the Hub copy (splash serve --model-dir). Overrides the
 #                    models.local mapping; a path that is not a directory is
@@ -264,7 +264,7 @@ ALLOWED_HOSTS="${ALLOWED_HOSTS:-}"
 # Empty MODEL = "whatever this port should run"; resolved in do_up via
 # resolve_model (last served model -> first models.list entry -> fallback).
 MODEL="${MODEL:-}"
-MODEL_FALLBACK="huihui-ai/Huihui-Qwen3.8-27B-abliterated-GGUF:UD-Q6_K_XL"
+MODEL_FALLBACK="unsloth/Qwen3.8-27B-GGUF:UD-Q8_K_XL"
 MODEL_LIST="$SPLASH_CTL_DIR/models.list"
 MODEL_LOCAL="${MODEL_LOCAL:-$SPLASH_CTL_DIR/models.local}"
 MODEL_DIR="${MODEL_DIR:-}"

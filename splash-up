@@ -117,7 +117,7 @@ die_refused() {
     exit 1
 }
 
-MODEL_STOCK="unsloth/Qwen3.8-27B-GGUF:UD-Q6_K_XL"
+MODEL_STOCK="unsloth/Qwen3.8-27B-GGUF:UD-Q8_K_XL"
 PORT="${PORT:-8100}"
 
 # --- 0. Read the arguments BEFORE anything is touched ----------------------

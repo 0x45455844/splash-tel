@@ -294,7 +294,7 @@ group "splash-up on a refusing port: refused, with no default and no verb"
 # fixture's key file is removed for the duration and restored after — every
 # later group needs OUR key in the store.
 cp "$repo/splash-up" "$box/bin/splash-up"
-MODEL_STOCK_ID="unsloth/Qwen3.8-27B-GGUF:UD-Q6_K_XL"   # what splash-up serves with no models.list
+MODEL_STOCK_ID="unsloth/Qwen3.8-27B-GGUF:UD-Q8_K_XL"   # what splash-up serves with no models.list
 hold "$THEIRS" "$THEIR_KEY"
 rm -f "$keys/$PORT"
 rm -rf "$box/agent"
