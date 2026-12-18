@@ -126,10 +126,17 @@ def list_quants(endpoint, repo):
     tree = api(endpoint, f"/api/models/{repo}/tree/main?recursive=true")
     sizes = {}
     for f in tree:
-        if f.get("type") != "file" or "/" not in f.get("path", ""):
+        if f.get("type") != "file":
             continue
-        top = f["path"].split("/", 1)[0]
-        sizes[top] = sizes.get(top, 0) + f.get("size", 0)
+        path = f["path"]
+        if "/" in path:  # a folder quant (Qwen4's shape): the folder is the unit
+            top = path.split("/", 1)[0]
+            sizes[top] = sizes.get(top, 0) + f.get("size", 0)
+        else:  # a root-level file quant (Qwen3.8-27B's shape): the file is the unit
+            name = os.path.basename(path)
+            if name.endswith(".gguf"):
+                name = name[: -len(".gguf")]
+            sizes[name] = f.get("size", 0)
     return sorted(sizes.items())
 
 
@@ -140,6 +147,13 @@ def resolve_quant(endpoint, repo, want):
     for c in cands:
         for f in folders:
             if f.upper() == c:
+                return f
+    # A repo whose quants are root-level files names them by the full file stem
+    # (Qwen3.8-27B's shape: `Qwen3.8-27B-UD-Q8_K_XL`), so the ask matches as a
+    # suffix of the stem — `q8_k_xl` finds it, and so does the full stem itself.
+    for c in cands:
+        for f in folders:
+            if f.upper().endswith(c):
                 return f
     sys.exit(f"error: no quant matching '{want}'. Available:\n  "
              + "\n  ".join(folders))
@@ -231,8 +245,19 @@ def main():
     info = api(endpoint, f"/api/models/{repo}")
     commit = info["sha"]
 
-    tree = api(endpoint, f"/api/models/{repo}/tree/main/{quant}?recursive=true")
-    files = [f for f in tree if f.get("type") == "file"]
+    # A folder quant (Qwen4's shape) lists its own subtree; a root-level file
+    # quant (Qwen3.8-27B's shape) has no subtree — the file IS the unit, so the
+    # whole-repo tree is filtered to it instead. resolve_quant answers the file
+    # STEM (`Qwen3.8-27B-UD-Q8_K_XL`); the repo path carries the `.gguf`.
+    stem = quant[: -len(".gguf")] if quant.endswith(".gguf") else quant
+    repo_tree = api(endpoint, f"/api/models/{repo}/tree/main?recursive=true")
+    root_files = [f for f in repo_tree
+                  if f.get("type") == "file" and "/" not in f.get("path", "")]
+    if any(f["path"] == stem + ".gguf" for f in root_files):
+        files = [f for f in root_files if f["path"] == stem + ".gguf"]
+    else:
+        tree = api(endpoint, f"/api/models/{repo}/tree/main/{stem}?recursive=true")
+        files = [f for f in tree if f.get("type") == "file"]
     if not files:
         sys.exit(f"error: no files under {quant}/")
 

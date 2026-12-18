@@ -80,8 +80,11 @@
 #                    else unsloth/Qwen3.8-27B-GGUF:UD-Q8_K_XL
 #   MODEL_DIR        absolute directory of local weights to serve instead of
 #                    the Hub copy (splash serve --model-dir). Overrides the
-#                    models.local mapping; a path that is not a directory is
-#                    an error, never a silent fallback to a Hub pull.
+#                    models.local mapping; a path that is neither a directory
+#                    nor a GGUF file is an error, never a silent fallback to a
+#                    Hub pull. A GGUF file is splash's own target spelling for
+#                    a directory holding several GGUFs — the quant a box keeps
+#                    beside another quant of the same family.
 #   MMPROJ           absolute path of the GGUF vision projector of those local
 #                    weights (splash serve --mmproj, which requires
 #                    --model-dir). Overrides the '+mmproj=' suffix of the
@@ -642,8 +645,18 @@ EOF
         fi
     else
         LOCAL_DIR="$mapped_dir"
-        if [ -n "$LOCAL_DIR" ] && [ ! -d "$LOCAL_DIR" ]; then
-            echo "note: $MODEL_LOCAL maps '$1' to '$LOCAL_DIR', which is not a directory; using the Hub" >&2
+        # A mapping is a directory OR a GGUF file: splash's --model-dir takes a
+        # file as its target spelling for a directory holding several GGUFs
+        # (install/local.py _split_parts), which is exactly the shape a box
+        # keeps when one family's quants share one HF snapshot directory.
+        # Anything else — a missing path, a non-GGUF file — is still the
+        # documented warn-and-fall-back-to-the-Hub, never a silent pull.
+        if [ -n "$LOCAL_DIR" ] && [ ! -d "$LOCAL_DIR" ] && [ ! -f "$LOCAL_DIR" ]; then
+            echo "note: $MODEL_LOCAL maps '$1' to '$LOCAL_DIR', which is neither a directory nor a file; using the Hub" >&2
+            LOCAL_DIR=''
+            mapped_mmproj=''
+        elif [ -f "$LOCAL_DIR" ] && [ "${LOCAL_DIR##*.}" != "gguf" ]; then
+            echo "note: $MODEL_LOCAL maps '$1' to '$LOCAL_DIR', which is a file but not a GGUF; using the Hub" >&2
             LOCAL_DIR=''
             mapped_mmproj=''
         fi

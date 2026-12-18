@@ -91,6 +91,8 @@ proj/tilde -> $t/real +mmproj=~/tilde-mmproj.gguf
 proj/gone -> $t/real +mmproj=$t/absent.gguf
 proj/empty -> $t/real +mmproj=
 proj/dangling -> $t/does-not-exist +mmproj=$t/mmproj.gguf
+proj/file -> $t/real/model.gguf +mmproj=$t/mmproj.gguf
+proj/notgguf -> $t/real/notes.txt
 proj/nodir -> +mmproj=$t/mmproj.gguf
 proj/glued ->+mmproj=$t/mmproj.gguf
 EOF
@@ -115,7 +117,18 @@ grep -v "not an entry" "$t/err" | grep -q "note:" \
 
 out=$(ctl MODEL=owner/gone)
 printf '%s' "$out" | grep -q "^dir    Hub" && ok "mapped dir missing -> Hub, no crash" || bad "missing: $out"
-grep -q "not a directory" "$t/err" && ok "missing dir warns on stderr" || bad "no warning for missing dir"
+grep -q "neither a directory nor a file" "$t/err" && ok "missing dir warns on stderr" || bad "no warning for missing dir"
+
+# A mapping may be a GGUF FILE, not only a directory: splash's --model-dir takes
+# a file as its target spelling for a directory holding several GGUFs (the shape
+# a family's quants share in one HF snapshot). The file rides through as-is;
+# a file that is not a GGUF still falls back to the Hub with a note.
+touch "$t/real/model.gguf" "$t/real/notes.txt"
+out=$(ctl MODEL=proj/file)
+printf '%s' "$out" | grep -q "^dir    $t/real/model.gguf" && ok "GGUF file mapping rides through" || bad "file mapping: $out"
+out=$(ctl MODEL=proj/notgguf)
+printf '%s' "$out" | grep -q "^dir    Hub" && ok "non-GGUF file mapping -> Hub" || bad "non-gguf: $out"
+grep -q "not a GGUF" "$t/err" && ok "non-GGUF file warns on stderr" || bad "no warning for non-GGUF file"
 
 out=$(ctl MODEL_DIR="$t/real" MODEL=owner/unmapped)
 printf '%s' "$out" | grep -q "^dir    $t/real" && ok "MODEL_DIR overrides the mapping" || bad "override: $out"
