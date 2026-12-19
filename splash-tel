@@ -259,21 +259,21 @@ def main() -> int:
             # keeps its own hint and gets no status handoff.
             rejected_key = (isinstance(error, urllib.error.HTTPError)
                             and error.code == 401)
+            hint = ""
+            if rejected_key:
+                hint = (" (server rejected the API key; check $SPLASH_API_KEY"
+                        " or ~/Library/Application Support/Splash/api-keys/)")
             if args.once or not drew:
                 # Cold start against a down engine: fail fast. The old silent
                 # 120-retry spin read as a hang; `splash-ctl status` names the
                 # truth (no listener, no live pid file) in one line.
-                hint = ""
-                if rejected_key:
-                    hint = (" (server rejected the API key; check $SPLASH_API_KEY"
-                            " or ~/Library/Application Support/Splash/api-keys/)")
                 print(f"splash-tel: cannot reach {base}: {error}{hint}", file=sys.stderr)
                 if not rejected_key:
                     ctl_status(args.port)
                 return 1
             failures += 1
             if failures > 120:
-                print(f"splash-tel: cannot reach {base}: {error}", file=sys.stderr)
+                print(f"splash-tel: cannot reach {base}: {error}{hint}", file=sys.stderr)
                 if not rejected_key:
                     ctl_status(args.port)
                 return 1
