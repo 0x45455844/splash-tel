@@ -49,6 +49,7 @@ splash-ctl webui         # is the telemetry page up? (http://127.0.0.1:8101)
 splash-ctl webui stop    # kill the telemetry page (next `up` relaunches it)
 splash-ctl hygiene       # name cache generations; --apply reclaims DEAD, --delete <hash> a named CANDIDATE
 splash-tel               # live dashboard: prefill/decode tok/s, memory, KV
+                         # engine down at cold start: prints splash-ctl status, exits (no hang)
 splash-tel --once        # single snapshot
 splash-tel --prometheus  # raw /metrics
 ```
