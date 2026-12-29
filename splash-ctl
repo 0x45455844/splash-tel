@@ -126,7 +126,17 @@
 #                     each. Was pinned to 0 for 1.5.0 display stalls: 1.7.0
 #                     rewrote decode/prefill interleaving, so measure first.
 #   MAX_MEMORY       e.g. 48G
-#   MAX_CONTEXT      e.g. 128K
+#   MAX_CONTEXT      e.g. 128K. Unset, the menu's ctx column answers — the
+#                    ctx column of the answering models.list entry is the
+#                    box's ctx table (the same per-model wiring splash-up
+#                    resolves): an export is this launch's active hand and wins,
+#                    the menu's ctx table is the box's per-model standing
+#                    decision and wins over the tune.local fallback, and the
+#                    engine's own default is the last rung. splash-up and
+#                    splash-ctl therefore agree about what the box means by
+#                    "window" — the conductor's restore path starts the engine
+#                    through this controller with the knob scrubbed out, and
+#                    that start must serve the box's window, not the engine's.
 #   PREFILL_MODE     e.g. bounded|full
 #   IDLE_RELEASE     e.g. 30m
 #   KV_FORMAT        int8|bf16, default bf16 (the engine's own default is
@@ -494,6 +504,24 @@ resolve_model() {
     m=$(models_list_default)
     [ -n "$m" ] && { printf '%s\n' "$m"; return 0; }
     printf '%s\n' "$MODEL_FALLBACK"
+}
+
+# The ctx column of the answering models.list entry — the box's ctx table.
+# The same lookup splash-up's ctx_for_id makes, id-matched, whatever entry
+# won (an explicit MODEL, the runtime lock, or the first entry): a pasted id
+# the menu does not name answers nothing, and the box fallback / engine
+# default stands. Empty when nothing answers.
+menu_ctx_raw() {
+    [ -f "$MODEL_LIST" ] || return 0
+    grep -vE '^[[:space:]]*(#|$)' "$MODEL_LIST" 2>/dev/null | while IFS= read -r line; do
+        id=$(printf '%s' "$line" | cut -d'|' -f1 \
+             | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')
+        if [ "$id" = "$MODEL" ]; then
+            printf '%s' "$line" | cut -d'|' -f3 \
+                | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//'
+            break
+        fi
+    done
 }
 
 # What models.local says about a model id (raw, unverified): the directory of
@@ -1000,6 +1028,35 @@ do_up() {
     if [ -n "$mmproj" ] && ! engine_supports --mmproj; then
         echo "splash-ctl: $engine has no --mmproj, so '$MODEL' would start TEXT ONLY while '$mmproj' was named. Serve text only on purpose by dropping the '+mmproj=' entry / MMPROJ, or update the engine." >&2
         return 1
+    fi
+    # The box's per-model ctx table — applied only on the start path (a
+    # ready no-op never hands the engine an argv) and only when nothing is
+    # exported: the ladder is an explicit export (this launch's active hand) >
+    # the menu's ctx column (the box's per-model standing decision, which the
+    # docs place above tune.local) > tune.local's MAX_CONTEXT (the box
+    # fallback) > the engine's own default. Splash-up has always read the
+    # menu; splash-ctl — the controller the conductor's restore path drives
+    # with the knob scrubbed out of the environment — honored only export >
+    # file > engine default, so the engine came up on its own default instead
+    # of the box's window. A no-op ready check never reaches this.
+    if [ -z "${tune_env_MAX_CONTEXT:-}" ]; then
+        menu_ctx=$(menu_ctx_raw)
+        if [ -n "$menu_ctx" ]; then
+            file_ctx=$MAX_CONTEXT
+            file_norm=$file_ctx
+            case "$file_norm" in
+                *[Kk]) file_norm=$(( ${file_norm%?} * 1024 )) ;;
+                *[Mm]) file_norm=$(( ${file_norm%?} * 1024 * 1024 )) ;;
+            esac
+            case "$menu_ctx" in
+                *[Kk]) MAX_CONTEXT=$(( ${menu_ctx%?} * 1024 )) ;;
+                *[Mm]) MAX_CONTEXT=$(( ${menu_ctx%?} * 1024 * 1024 )) ;;
+                *)     MAX_CONTEXT="$menu_ctx" ;;
+            esac
+            if [ -n "$file_ctx" ] && [ "$file_norm" != "$MAX_CONTEXT" ]; then
+                echo "tuning: MAX_CONTEXT deferred to the menu by the file (menu '$menu_ctx' -> $MAX_CONTEXT, file '$file_ctx' — the menu wins)" >&2
+            fi
+        fi
     fi
     echo "starting $engine serve --model $MODEL${model_dir:+ --model-dir \"$model_dir\"}${mmproj:+ --mmproj \"$mmproj\"} --port $PORT ..."
     # The values the engine is about to be handed, on the same screen as the

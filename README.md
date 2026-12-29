@@ -106,7 +106,7 @@ An id can also be served from weights this box already holds: `models.local`
 | `PORT` | 8100 | server port |
 | `HOST` | 0.0.0.0 | bind address; `127.0.0.1` keeps the server local-only |
 | `ALLOWED_HOSTS` | — | space-separated extra Host names to accept (`--allowed-host`), e.g. the tailscale node name; not needed for IP clients |
-| `CTX` / `MAX_CONTEXT` | engine default | context limit, `128K` = 128·1024 tokens; `splash-up` restarts the server if the live limit differs. Unset: the menu entry's ctx column answers, else tune.local `MAX_CONTEXT` (box fallback) |
+| `CTX` / `MAX_CONTEXT` | engine default | context limit, `128K` = 128·1024 tokens; `splash-up` restarts the server if the live limit differs. Unset: in both tools (export is the active hand; splash-up applies the menu and restarts the stale server, splash-ctl applies it to every start it hands the engine): the menu entry's ctx column answers, else tune.local `MAX_CONTEXT` (box fallback) |
 | `SPLASH_CMD` | auto: `splash`, else `splash-m1` | engine launcher override |
 | `DISABLE_ANE` | 0 | ANE prefill on; set `1` to keep the FFN on the GPU if the engine ever restarts on its own |
 | `PREFILL_BOUND_MS` | engine default (2000) | prefill chunk bound; the flag exists only on `splash-m1`, native splash has none |
