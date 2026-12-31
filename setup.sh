@@ -82,7 +82,7 @@ case ":$PATH:" in
     *)
         echo "    note: $DEST_DIR is not in PATH."
         echo "          add this to your shell rc, then open a new terminal:"
-        echo "              export PATH=\"\$HOME/.local/bin:\$PATH\""
+        echo "              export PATH=\"$DEST_DIR:\$PATH\""
         ;;
 esac
 

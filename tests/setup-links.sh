@@ -1,7 +1,7 @@
 #!/bin/sh
-# tests/setup-links.sh — setup.sh installs the scripts as SYMLINKS into the
-# repo, into $PIBAR_CTL when set and ~/.local/bin otherwise, and a re-run
-# replaces them instead of failing.
+# tests/setup-links.sh — setup.sh links the scripts FROM the repo INTO
+# $PIBAR_CTL (default ~/.local/bin), as symlinks pointing into the repo,
+# and a re-run replaces them instead of failing.
 #
 # Why links, not copies: the scripts resolve their own directory for
 # models.list, tune.local, and each other — a copy in ~/.local/bin orphans
@@ -83,13 +83,19 @@ check_links() {
     done
 }
 
+# The caller may carry a PIBAR_CTL of its own. Pre-set one that points into
+# the scratch tree: the default runs must NOT inherit it (env -u below), or
+# a test run would write links into the caller's real key-command home.
+leaked=$scratch/leaked-ctl
+export PIBAR_CTL="$leaked"
+
 run_setup() {
     # $1 = extra env assignment (e.g. PIBAR_CTL=...), or "" for none
     if [ -n "$1" ]; then
         env HOME="$box/home" PATH="$box/bin:$PATH" $1 \
             sh "$repo/setup.sh" >"$scratch/out" 2>&1
     else
-        env HOME="$box/home" PATH="$box/bin:$PATH" \
+        env -u PIBAR_CTL HOME="$box/home" PATH="$box/bin:$PATH" \
             sh "$repo/setup.sh" >"$scratch/out" 2>&1
     fi
     return $?
@@ -111,6 +117,15 @@ rc=$?
 $(sed 's/^/      /' "$scratch/out")"
 check_links "$box/home/.local/bin"
 
+# 2b. The inherited PIBAR_CTL never leaked into a default run.
+[ ! -e "$leaked" ] && ok "pre-set PIBAR_CTL did not leak into default runs" \
+    || bad "default runs wrote into the inherited PIBAR_CTL ($leaked)"
+# 2c. The PATH note names the actual destination, not a hardcoded home.
+grep -Fq "export PATH=\"$box/home/.local/bin:\$PATH\"" "$scratch/out" \
+    && ok "PATH note names the default destination" \
+    || bad "PATH note does not name $box/home/.local/bin:
+$(grep -F 'export PATH' "$scratch/out" | sed 's/^/      /')"
+
 # 3. $PIBAR_CTL set: links land there instead.
 ctl_dir=$scratch/ctl
 run_setup "PIBAR_CTL=$ctl_dir"
@@ -119,6 +134,10 @@ rc=$?
     || bad "setup.sh with PIBAR_CTL exited $rc:
 $(sed 's/^/      /' "$scratch/out")"
 check_links "$ctl_dir"
+grep -Fq "export PATH=\"$ctl_dir:\$PATH\"" "$scratch/out" \
+    && ok "PATH note names the \$PIBAR_CTL destination" \
+    || bad "PATH note does not name $ctl_dir:
+$(grep -F 'export PATH' "$scratch/out" | sed 's/^/      /')"
 
 echo
 [ "$fails" -eq 0 ] && echo "setup-links: all checks passed" || echo "setup-links: $fails FAILED"
