@@ -5,7 +5,7 @@
 #
 # What it does:
 #   1. checks the box (arm64, macOS, Homebrew, python3)
-#   2. installs the scripts from this repo into ~/.local/bin
+#   2. links the scripts from this repo into $PIBAR_CTL (default ~/.local/bin)
 #   3. installs the engine for this chip
 #   4. checks PATH and pi, prints the next steps
 #
@@ -31,7 +31,9 @@ chip_gen=$(sysctl -n machdep.cpu.brand_string 2>/dev/null \
     | sed -n 's/.*[Mm]\([0-9]\).*/\1/p')
 
 SRC_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
-DEST_DIR="$HOME/.local/bin"
+# The one key-command home: $PIBAR_CTL when the box sets it, ~/.local/bin
+# otherwise — the same directory pibar resolves ctls from.
+DEST_DIR="${PIBAR_CTL:-$HOME/.local/bin}"
 for script in splash-ctl splash-up splash-tel splash-webui splash-mirror; do
     [ -f "$SRC_DIR/$script" ] || die "missing $script next to setup.sh"
 done
@@ -39,17 +41,18 @@ done
 # --- 1. Scripts first ----------------------------------------------------------
 # Before the engine on both paths: on M2 the engine installer rewrites the
 # homebrew shim, and the day-to-day flow (splash-ctl up) expects the repo's
-# scripts to be in ~/.local/bin already.
+# scripts to be linked already.
+# Symlinks, not copies: the scripts resolve their own directory for
+# models.list, tune.local, and each other — a copy in $DEST_DIR would orphan
+# all of them beside the repo, where none of them live. `ln -sfn` makes a
+# re-run replace a stale link (or a stray copy) instead of failing on it.
 install_scripts() {
     mkdir -p "$DEST_DIR"
     for script in splash-ctl splash-up splash-tel splash-webui splash-mirror; do
-        # A destination that is already a symlink into this repo is current by
-        # definition; cp would fail (source == destination) and abort set -eu.
-        [ "$DEST_DIR/$script" -ef "$SRC_DIR/$script" ] && continue
-        cp "$SRC_DIR/$script" "$DEST_DIR/$script"
-        chmod +x "$DEST_DIR/$script"
+        chmod +x "$SRC_DIR/$script"
+        ln -sfn "$SRC_DIR/$script" "$DEST_DIR/$script"
     done
-    echo "==> installed splash-ctl / splash-up / splash-tel / splash-webui / splash-mirror -> $DEST_DIR"
+    echo "==> linked splash-ctl / splash-up / splash-tel / splash-webui / splash-mirror -> $DEST_DIR"
 }
 install_scripts
 

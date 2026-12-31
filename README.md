@@ -28,9 +28,10 @@ cd splash-tel
 ./setup.sh
 ```
 
-`setup.sh` installs the scripts into `~/.local/bin`, then the engine for
-this chip (brew tap on M3+, release installer on M2), checks PATH and `pi`,
-and prints the next step. Idempotent — re-run after a `git pull`.
+`setup.sh` symlinks the scripts into `$PIBAR_CTL` (default `~/.local/bin`),
+then installs the engine for this chip (brew tap on M3+, release installer
+on M2), checks PATH and `pi`, and prints the next step. Idempotent — re-run
+after a `git pull`.
 
 ## Daily use
 
