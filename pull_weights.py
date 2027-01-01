@@ -248,7 +248,8 @@ def main():
     repo_tree = api(endpoint, f"/api/models/{repo}/tree/main?recursive=true")
     root_files = [f for f in repo_tree
                   if f.get("type") == "file" and "/" not in f.get("path", "")]
-    explicit = next((f for f in root_files if f["path"] == args.quant), None)
+    explicit = next((f for f in repo_tree
+                     if f.get("type") == "file" and f.get("path") == args.quant), None)
     if explicit is not None:
         # An explicit repo-relative file path (a safetensors draft, say) is
         # the unit itself — no quant resolution.
