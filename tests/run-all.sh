@@ -3,8 +3,9 @@
 # (one process each), one verdict. Every suite here runs offline against
 # fakes in its own mktemp scratch (or $repo/.scratch/<name>.XXXXXX) with a
 # re-homed HOME and a free or suite-private port, so suites do not share
-# state; a suite that cannot run concurrently stays serial behind a named
-# exception, not silently. The family's template: omlx-tel tests/run-all.sh.
+# state. Every suite was audited concurrent-safe before backgrounding;
+# a future suite that is not must be made so before joining, not run
+# serially behind a flag. The family's template: omlx-tel tests/run-all.sh.
 set -uo pipefail
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 scratch="$(mktemp -d "${TMPDIR:-/tmp}/splash-tel-gate.XXXXXX")"
@@ -16,7 +17,12 @@ for suite in "$here"/*.sh; do
     name="$(basename "$suite")"
     case "$name" in _*) continue ;; esac        # a sourced library, not a gate
     [ "$name" = "run-all.sh" ] && continue      # this script is not a suite
-    bash "$suite" >"$scratch/$name.log" 2>&1 &
+    # Distinct free port per suite: several suites take their server port
+    # from SPLASH_TEST_PORT, so an inherited value would collide them all
+    # on one port (and two suites default to the same one). Suites that do
+    # not read it ignore the override.
+    port=$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1]); s.close()')
+    SPLASH_TEST_PORT="$port" sh "$suite" >"$scratch/$name.log" 2>&1 &
     pids+=($!)
     names+=("$name")
 done
