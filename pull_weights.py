@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
-"""pull_qwen4.py — resumable pull of unsloth Qwen4 GGUF quants into the HF cache.
+"""pull_weights.py — resumable pull of HF GGUF quants (or any single file) into the HF cache.
 
 Usage:
-  ./pull_qwen4.py                 # default: UD-Q8_K_XL
-  ./pull_qwen4.py q4_k_xl         # any quant (case/space-insensitive, UD- optional)
-  ./pull_qwen4.py --list          # list available quants + sizes
+  ./pull_weights.py               # default: UD-Q8_K_XL of the default repo
+  ./pull_weights.py q4_k_xl       # any quant (case/space-insensitive, UD- optional)
+  ./pull_weights.py --list        # list available quants + sizes
+  ./pull_weights.py --repo OWNER/REPO model.safetensors   # explicit file path
 
 Stdlib only. Resumable (HTTP Range), sha256-verified, writes the standard
 ~/.cache/huggingface/hub layout so the hf CLI / splash / llama.cpp see it.
@@ -23,7 +24,7 @@ import urllib.request
 REPO_DEFAULT = "unsloth/Qwen4-35B-A3B-GGUF"
 QUANT_DEFAULT = "UD-Q8_K_XL"
 CHUNK = 1 << 20
-UA = "pull_qwen4/1.0"
+UA = "pull_weights/1.0"
 # status line interval; append-only log lines, never in-place redraws —
 # a flashing window steals the tmux prefix, so this stays calm by design
 REFRESH_SECS = float(os.environ.get("PULL_REFRESH_SECS", "15"))
@@ -129,10 +130,10 @@ def list_quants(endpoint, repo):
         if f.get("type") != "file":
             continue
         path = f["path"]
-        if "/" in path:  # a folder quant (Qwen4's shape): the folder is the unit
+        if "/" in path:  # a folder quant: the folder is the unit
             top = path.split("/", 1)[0]
             sizes[top] = sizes.get(top, 0) + f.get("size", 0)
-        else:  # a root-level file quant (Qwen3.8-27B's shape): the file is the unit
+        else:  # a root-level file quant: the file is the unit
             name = os.path.basename(path)
             if name.endswith(".gguf"):
                 name = name[: -len(".gguf")]
@@ -149,8 +150,8 @@ def resolve_quant(endpoint, repo, want):
             if f.upper() == c:
                 return f
     # A repo whose quants are root-level files names them by the full file stem
-    # (Qwen3.8-27B's shape: `Qwen3.8-27B-UD-Q8_K_XL`), so the ask matches as a
-    # suffix of the stem — `q8_k_xl` finds it, and so does the full stem itself.
+    # (`Qwen3.8-27B-UD-Q8_K_XL`), so the ask matches as a suffix of the stem —
+    # `q8_k_xl` finds it, and so does the full stem itself.
     for c in cands:
         for f in folders:
             if f.upper().endswith(c):
@@ -241,23 +242,29 @@ def main():
             print(f"  {name:<16} {fmt_bytes(size)}")
         return
 
-    quant = resolve_quant(endpoint, repo, args.quant)
     info = api(endpoint, f"/api/models/{repo}")
     commit = info["sha"]
 
-    # A folder quant (Qwen4's shape) lists its own subtree; a root-level file
-    # quant (Qwen3.8-27B's shape) has no subtree — the file IS the unit, so the
-    # whole-repo tree is filtered to it instead. resolve_quant answers the file
-    # STEM (`Qwen3.8-27B-UD-Q8_K_XL`); the repo path carries the `.gguf`.
-    stem = quant[: -len(".gguf")] if quant.endswith(".gguf") else quant
     repo_tree = api(endpoint, f"/api/models/{repo}/tree/main?recursive=true")
     root_files = [f for f in repo_tree
                   if f.get("type") == "file" and "/" not in f.get("path", "")]
-    if any(f["path"] == stem + ".gguf" for f in root_files):
-        files = [f for f in root_files if f["path"] == stem + ".gguf"]
+    explicit = next((f for f in root_files if f["path"] == args.quant), None)
+    if explicit is not None:
+        # An explicit repo-relative file path (a safetensors draft, say) is
+        # the unit itself — no quant resolution.
+        quant, files = args.quant, [explicit]
     else:
-        tree = api(endpoint, f"/api/models/{repo}/tree/main/{stem}?recursive=true")
-        files = [f for f in tree if f.get("type") == "file"]
+        quant = resolve_quant(endpoint, repo, args.quant)
+        # A folder quant lists its own subtree; a root-level file quant has
+        # no subtree — the file IS the unit, so the whole-repo tree is filtered
+        # to it instead. resolve_quant answers the file STEM (`Qwen3.8-27B-UD-Q8_K_XL`);
+        # the repo path carries the `.gguf`.
+        stem = quant[: -len(".gguf")] if quant.endswith(".gguf") else quant
+        if any(f["path"] == stem + ".gguf" for f in root_files):
+            files = [f for f in root_files if f["path"] == stem + ".gguf"]
+        else:
+            tree = api(endpoint, f"/api/models/{repo}/tree/main/{stem}?recursive=true")
+            files = [f for f in tree if f.get("type") == "file"]
     if not files:
         sys.exit(f"error: no files under {quant}/")
 

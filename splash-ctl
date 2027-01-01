@@ -204,7 +204,7 @@
 #                    so a one-off `HOST=127.0.0.1 splash-ctl up` never loses to a
 #                    line in a file. Read AFTER the environment, and a
 #                    non-empty export beats the file line for EVERY knob
-#                    (dykzei's ladder): the export is this run's ask, the
+#                    (owner's ladder): the export is this run's ask, the
 #                    file the standing default beneath it — flag/env become
 #                    engine flags, the file fills in what nothing asked,
 #                    the engine's own default answers last. To start without the file
@@ -360,7 +360,7 @@ apply_tune_local() {
             TUNE_FILE_BAD=$((TUNE_FILE_BAD + 1)); continue
         fi
         eval "old=\${tune_env_$name:-}"
-        # The ladder (dykzei): the environment is this launch's active hand,
+        # The ladder (owner): the environment is this launch's active hand,
         # tune.local the passive standing file. A non-empty export beats the
         # file line for EVERY knob — the file fills in only when nothing was
         # exported (the box fallback, under the menu's ctx table).

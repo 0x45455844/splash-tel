@@ -1,9 +1,3 @@
-<!-- budget: ≤ 400 lines / 15 KB (raised 14 → 15 KB on dykzei's word, for the
-     pull_qwen4.py bullet) — read whole by whoever adopts or debugs a box: the
-     adoption path, the judgment the scripts' -h cannot carry, and where state
-     lives — interface detail belongs to the scripts' own help. At 167 / 11.4 KB
-     → ok, ~3.6 KB of headroom. Check: ~/.pi/scripts/doc-budget -->
-
 # splash-tel
 
 The Splash + pi toolchain for Apple silicon Macs: a local
@@ -23,7 +17,7 @@ The engine launcher is **auto-detected** (`splash`, else `splash-m1`); set
 ## Install
 
 ```sh
-git clone git@github.com:0x45455844/splash-tel.git
+git clone https://github.com/0x45455844/splash-tel.git
 cd splash-tel
 ./setup.sh
 ```
@@ -163,7 +157,7 @@ local again: `HOST=127.0.0.1 splash-ctl up`.
 - `splash-tel` — live /status + /metrics dashboard
 - `splash-webui` — loopback-only telemetry page (port + 1): the same fields
   as `splash-tel` plus sparklines, a log tail, and Stop/Restart buttons
-- `pull_qwen4.py` — resumable, sha256-verified HF quant pull into the cache
-  splash reads (`--list`, `--repo`); stdlib only
+- `pull_weights.py` — resumable, sha256-verified HF quant/file pull into the
+  cache splash reads (`--list`, `--repo`); stdlib only
 - `migrate-splash-home.sh` — one-off, superseded by `setup.sh`: moved the
   splash-m1 program tree to `~/.tools/splash`

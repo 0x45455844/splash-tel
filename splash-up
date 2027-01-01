@@ -44,7 +44,7 @@
 #                    which splash-ctl applies when nothing is exported here),
 #                    then the engine's default. An export beats a file line:
 #                    the file is the passive standing decision, the export is
-#                    this launch (dykzei).
+#                    this launch (owner).
 #   TEMPERATURE / TOP_P / TOP_K / MIN_P / PRESENCE_PENALTY / FREQUENCY_PENALTY
 #                    are GONE. The server has no sampling dial (`splash serve`
 #                    takes no temperature/top_p/top_k), and pi sends sampling in
@@ -381,7 +381,7 @@ if [ -n "$MAX_CONTEXT" ]; then
     # so every splash-ctl call below (up *and* restart) starts the server
     # with --max-context — a restart that dropped the limit would just
     # come back at the default and fail the check after it. The export beats
-    # a tune.local line for this knob (dykzei: the file is the passive
+    # a tune.local line for this knob (owner: the file is the passive
     # standing decision, the export this launch's active hand); splash-ctl
     # carries the adjudicated exception.
     MAX_CONTEXT="$CTX_TOKENS"

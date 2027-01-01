@@ -27,7 +27,7 @@
 #
 # The per-box value file is part of the contract now (tune.local: a non-empty
 # export beats the file line — the env tier is this run's ask, the file the
-# standing default beneath it, dykzei's ladder — and a line that does not parse
+# standing default beneath it, owner's ladder — and a line that does not parse
 # is a refusal to
 # start), and it has NO path override — the script reads `tune.local` next to
 # itself. So every run here executes a COPY of the script placed in the fixture

@@ -1,8 +1,3 @@
-<!-- budget: ≤ 81 lines / 4.9 KB — the cache's whole outward behavior, read whole by whoever
-     debugs a cold resume or adopts a box. Cap is dykzei's: 10% above the 73-line / 4.4 KB
-     factual body at landing; lines 80 -> 81 on his word. At 81 / 4.9 KB → ok.
-     Check: ~/.pi/scripts/doc-budget -->
-
 # Splash persistent cache — the behavior behind the knobs
 
 The knobs (`PERSISTENT_CACHE`, `MAX_CACHE_DISK`, `CACHE_DIR`, `CACHE_HISTORY_SPACING`,
